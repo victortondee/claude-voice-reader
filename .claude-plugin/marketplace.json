@@ -1,0 +1,14 @@
+{
+  "name": "claude-voice-reader",
+  "owner": {
+    "name": "victortondee"
+  },
+  "plugins": [
+    {
+      "name": "voice-reader",
+      "source": "./",
+      "description": "Hear Claude's replies read aloud on your Mac, per chat, in the Mac voice or Claude's own voice."
+    }
+  ],
+  "description": "Voice Reader: hear Claude replies read aloud on your Mac."
+}

@@ -1,0 +1,22 @@
+{
+  "name": "voice-reader",
+  "version": "0.1.0",
+  "description": "Hear Claude's replies read aloud on your Mac: the Mac voice right away, Claude's own voice with an optional reader page. Turn it on per chat with \"voice on\".",
+  "license": "MIT",
+  "keywords": [
+    "voice",
+    "tts",
+    "speech",
+    "accessibility",
+    "macos",
+    "read aloud"
+  ],
+  "author": {
+    "name": "victortondee",
+    "url": "https://github.com/victortondee"
+  },
+  "homepage": "https://github.com/victortondee/claude-voice-reader",
+  "network": {
+    "hosts": []
+  }
+}

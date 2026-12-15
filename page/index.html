@@ -1,0 +1,1081 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Claude Voice Reader</title>
+<meta name="claude:search" content="A personal teleprompter-style reader that speaks a chat's finished replies aloud in a Claude voice. After one Start click it waits for replies from a local helper on this computer, shows the text being read in large type with the spoken sentence highlighted, has a progress bar with time left that can be tapped or dragged to jump to a sentence, and pause, back a line, next line, replay, Stop, voice choice and speed controls, plus the last ten replies to play again. Looks like a dark on-air studio prompter with a red live lamp.">
+<style>
+/* VOICE: quiet studio tool, nothing to read but the words being spoken.
+   IDEA: a sidebar mini player. Sized for the chat side panel (about 300 x 850 at 100% zoom).
+   2026-12-15b: everything is top-anchored with fixed heights, nothing sized from the viewport, so the app's own
+   "Reading aloud" banner (it changes the panel height with every reply) moves nothing; a short panel scrolls.
+   LAYOUT: one status line, a 2-line Now playing strip, a large player bar, one Start/Stop button,
+   the recent replies list (open, scrolls inside), then Settings (opens in place). Dark only, one accent. */
+:root{color-scheme:dark;--bg:#0f1113;--glass:#181b1e;--ink:#f2f2ee;--mute:#9aa2a9;--line:#2a2f34;--red:#ff6b5e;--ok:#46c486}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Atkinson Hyperlegible",system-ui,sans-serif;overflow-x:hidden}
+[hidden]{display:none !important}
+.app{max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:10px;padding:12px}
+.top{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:24px}
+h1{font-size:15px;line-height:1.2;font-weight:700;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.status{flex:none;display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:700;color:var(--mute);white-space:nowrap}
+.bulb{width:10px;height:10px;border-radius:50%;background:#5d646b;flex:none;transition:background .2s,box-shadow .2s}
+#pr:has(#conn[data-s=live]) .bulb{background:var(--ok)}
+#pr:has(#conn[data-s=bad]) .bulb{background:var(--red)}
+#pr[data-on]{color:var(--red)}
+#pr[data-on] .bulb{background:var(--red);box-shadow:0 0 0 4px rgba(255,107,94,.22),0 0 12px var(--red)}
+#pr[data-paused] .bulb{background:#e0a33a}
+#lampt{display:none}
+#pr[data-on] #lampt,#pr[data-paused] #lampt{display:inline}
+#pr[data-on] #conn,#pr[data-paused] #conn{display:none}
+.now{flex:none;background:var(--glass);border:1px solid rgba(255,255,255,.07);border-left:3px solid var(--red);border-radius:14px;padding:8px 12px 9px}
+.now-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12px;line-height:16px;height:16px;color:var(--mute);margin-bottom:3px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.now-h b{font-weight:700;letter-spacing:.05em;text-transform:uppercase;font-size:11px}
+/* 2026-12-15 progress: played part in the accent, the rest as the track; time heard on the left, time left on the right (estimated) */
+.prog{margin-top:8px}
+.track{position:relative;height:6px;border-radius:3px;background:#2e3338}
+#pfill{position:absolute;inset:0;border-radius:3px;background:var(--red);transform-origin:0 50%;transform:scaleX(0);transition:transform .16s linear,background-color .2s}
+#phead{position:absolute;top:50%;left:0;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(255,107,94,.28);transition:left .16s linear,opacity .2s}
+.prog[data-s=idle] #phead,.prog[data-s=end] #phead{opacity:0}
+.prog[data-s=paused] #pfill,.prog[data-s=wait] #pfill{background:#e0a33a}
+.prog[data-s=paused] #phead,.prog[data-s=wait] #phead{box-shadow:0 0 0 3px rgba(224,163,58,.3)}
+.prog[data-s=end] #pfill{background:#6b737a}
+.prog[data-jump] #pfill,.prog[data-jump] #phead{transition:none}
+/* 2026-12-15b seek: tap or drag the bar to go to that sentence; the hit area is taller than the bar but takes no room */
+.seekzone{position:relative;padding:9px 0;margin:-9px 0;touch-action:none;user-select:none;-webkit-user-select:none}
+.prog[data-seek] .seekzone{cursor:pointer}
+.prog[data-seek] .seekzone:hover #phead{background:#ffe0dc}
+.prog[data-s=seek] #phead{opacity:1}
+.prog[data-s=seek] #pfill{background:var(--red)}
+.prog[data-s=seek] #pleft{color:var(--ink)}
+.ptime{display:flex;justify-content:space-between;gap:8px;margin-top:5px;font-size:12px;line-height:16px;height:16px;color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+#pel{flex:none;color:var(--ink)}
+#pleft{overflow:hidden;text-overflow:ellipsis}
+.prog[data-s=paused] #pleft,.prog[data-s=wait] #pleft{color:#e0a33a}
+/* only the sentence being spoken, 2 lines at most; the full reply is in the chat */
+#text{position:relative;font-size:15px;line-height:21px;height:42px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;overflow-wrap:anywhere;color:var(--ink)}
+#text.idle{color:var(--mute)}
+#text:has(.ln.on){font-size:0}
+#text:has(.ln.on) .ln:not(.on){display:none}
+#text .ln.on{font-size:15px;vertical-align:top}
+.ln.past{color:var(--mute)}
+/* 2026-12-15 no jumping: every part that comes and goes keeps its room (3 lines for notes; visibility, not display) */
+.slot{flex:none;position:relative;height:34px;margin:-2px 0}
+#msg{position:absolute;inset:0;margin:0;font-size:12.5px;line-height:17px;color:var(--mute);overflow:auto;scrollbar-width:none}
+.slot:has(#msg:not(:empty)) #keys{visibility:hidden}
+#msg.warn{color:var(--red)}
+#msg.paused{color:#e0a33a;font-weight:700}
+#pr[data-paused]{color:#e0a33a}
+.app:has(#pr[data-paused]) .now{border-left-color:#e0a33a}
+.app:has(#pr[data-paused]) #text{opacity:.6}
+button{font:inherit;font-weight:700;min-height:44px;padding:0 20px;border-radius:999px;border:1px solid rgba(255,255,255,.09);background:#1e1e1e;color:var(--ink);cursor:pointer;transition:background-color .15s,border-color .15s,color .15s,transform .12s,opacity .15s}
+button:hover:not(:disabled){background:#272727;border-color:rgba(255,255,255,.16)}
+button:active:not(:disabled){transform:scale(.97)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.transport{flex:none;display:flex;justify-content:space-evenly;align-items:center;gap:6px;padding:14px 6px;background:#1a1a1a;border:1px solid rgba(255,255,255,.08);border-radius:16px}
+.ic{flex:0 0 auto;display:inline-grid;place-items:center;padding:0;border-radius:50%;cursor:pointer}
+.ic svg{width:24px;height:24px;display:block}
+.ic.ghost{width:50px;height:50px;min-height:50px;color:var(--ink);background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12)}
+.ic.ghost:hover:not(:disabled){background:rgba(255,255,255,.13);border-color:rgba(255,255,255,.22)}
+.ic.ghost:active:not(:disabled){background:rgba(255,255,255,.18);transform:scale(.92)}
+.ic.main{width:78px;height:78px;min-height:78px;background:#ef4a3c;border:0;color:#fff;box-shadow:0 6px 18px -6px rgba(239,74,60,.75)}
+.ic.main svg{width:34px;height:34px}
+.ic.main:hover:not(:disabled){background:#f45b4e;transform:scale(1.05)}
+.ic.main:active:not(:disabled){transform:scale(.95)}
+.ic:disabled{opacity:1;cursor:default}
+body:has(#start:enabled) .transport .ic:disabled{opacity:.4;box-shadow:none}
+.ic:focus-visible{outline:3px solid var(--red);outline-offset:3px}
+#pp .i-play,#pp[data-state=paused] .i-pause{display:none}
+#pp[data-state=paused] .i-play{display:block;margin-left:3px}
+.transport[data-off],.keys[data-off]{visibility:hidden}
+.keys{position:absolute;inset:0;margin:0;text-align:center;font-size:11.5px;line-height:34px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+kbd{font:inherit;font-weight:700;color:#c9cdd1}
+.go{flex:none;display:flex;gap:8px;height:48px}
+#start,#stop,#install,#restore{flex:1 1 0;width:auto;height:48px;min-height:48px;font-size:16px}
+#install{font-size:14px;line-height:1.15;padding:0 12px}
+.go:has(#restore:not([hidden])) #stop:disabled{display:none}
+#start{background:var(--red);border-color:var(--red);color:var(--bg)}
+#start:hover:not(:disabled){background:#ff7f74;border-color:#ff7f74}
+#start:disabled{display:none}
+#start:enabled + #stop{display:none}
+#restore{flex-grow:2;font-size:15px;line-height:1.15;padding:0 12px;border-radius:999px;background:#e0a33a;border-color:#e0a33a;color:#121212;box-shadow:0 0 0 4px rgba(224,163,58,.22)}
+#restore:hover:not(:disabled){background:#ebb553;border-color:#ebb553}
+#stop{background:transparent;border:1.5px solid rgba(255,255,255,.45);color:var(--ink)}
+#stop:hover:not(:disabled){border-color:var(--red);color:#fff;background:rgba(255,107,94,.12)}
+#stop:disabled{opacity:1;border-color:rgba(255,255,255,.22);color:var(--mute)}
+details.row{flex:none;background:#1a1a1a;border:1px solid rgba(255,255,255,.07);border-radius:14px}
+details.row>summary{list-style:none;display:flex;align-items:center;gap:10px;min-height:44px;padding:0 14px;cursor:pointer;font-weight:700;font-size:14px;border-radius:14px;user-select:none}
+details.row>summary::-webkit-details-marker{display:none}
+details.row>summary:hover{background:rgba(255,255,255,.04)}
+summary svg{width:18px;height:18px;flex:none;color:var(--mute)}
+summary .chev{margin-left:auto;transition:transform .15s}
+details[open]>summary .chev{transform:rotate(180deg)}
+.set{display:flex;flex-direction:column;gap:10px;padding:2px 12px 12px}
+.seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.seg button{min-width:0;min-height:40px;padding:0 10px;border-radius:999px;border:1px solid rgba(255,255,255,.1);background:#1e1e1e;color:var(--ink);font-weight:400;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seg button:hover:not(:disabled){background:#272727;border-color:rgba(255,255,255,.2)}
+.seg button[aria-pressed=true],.seg button[aria-pressed=true]:hover{background:var(--ink);border-color:var(--ink);color:#121212;font-weight:700}
+label.rate{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:14px}
+input[type=range]{flex:1;width:auto;accent-color:var(--red);height:40px;margin:0}
+#rv,#vv{min-width:3.2em;color:var(--ink);font-variant-numeric:tabular-nums;text-align:right}
+label.rate .lbl{flex:none;width:3.7em}
+#test{min-height:40px;font-size:14px}
+.hist{flex:none;display:flex;flex-direction:column;gap:6px}
+.hist-h{flex:none;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);padding:0 2px}
+ol{flex:none;height:254px;list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;overflow:auto;scrollbar-width:thin}
+li{flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;min-height:46px;padding:3px 3px 3px 12px;background:#1a1a1a;border:1px solid rgba(255,255,255,.06);border-radius:12px;font-size:14px}
+li span{order:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+li time{order:2;white-space:nowrap;color:var(--mute);font-size:12.5px;font-variant-numeric:tabular-nums}
+li .ic{order:3}
+li b{display:none}
+li .ic{width:40px;height:40px;min-height:40px;color:var(--ink);background:rgba(255,255,255,.07);border:0}
+li .ic svg{width:16px;height:16px;margin-left:2px}
+li .ic:hover:not(:disabled){background:var(--red);color:#121212}
+.note{font-size:12px;line-height:1.45;color:var(--mute);margin:0}
+@media(prefers-reduced-motion:reduce){.bulb,.ln,button,summary .chev{transition:none}}
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="top">
+    <h1>Claude Voice Reader</h1>
+    <div class="status" id="pr" role="status"><span class="bulb" aria-hidden="true"></span><span id="conn" data-s="off"><span id="connt">Off air</span></span><span id="lampt">Off air</span></div>
+  </header>
+  <section class="now">
+    <div class="now-h"><b>Now playing</b><span id="pos"></span></div>
+    <div id="text" class="idle" aria-live="polite">Click anywhere to start. Replies wait for you here for up to 2 minutes.</div>
+    <div class="prog" id="prog" data-s="idle" role="slider" tabindex="-1" aria-label="Place in the reply: tap or drag to go to a sentence" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="seekzone" id="seekz"><div class="track"><i id="pfill"></i><b id="phead"></b></div></div>
+      <div class="ptime"><span id="pel">0:00</span><span id="pleft">Nothing playing</span></div>
+    </div>
+  </section>
+  <div class="transport" id="transport" role="group" aria-label="Playback" data-off>
+    <button id="back" class="ic ghost" type="button" aria-label="Back a line" title="Back a line (←)" disabled><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M20 6.5v11a1 1 0 0 1-1.6.8l-6-5.5a1 1 0 0 1 0-1.6l6-5.5A1 1 0 0 1 20 6.5zM11 6.5v11a1 1 0 0 1-1.6.8l-6-5.5a1 1 0 0 1 0-1.6l6-5.5A1 1 0 0 1 11 6.5z"/></svg></button>
+    <button id="pp" class="ic main" data-state="paused" type="button" aria-label="Pause" title="Pause or resume (Space)" disabled><svg class="i-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="6" y="5" width="4" height="14" rx="1.3"/><rect x="14" y="5" width="4" height="14" rx="1.3"/></svg><svg class="i-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11.24-6.86a1 1 0 0 0 0-1.72L9.5 4.28A1 1 0 0 0 8 5.14z"/></svg></button>
+    <button id="fwd" class="ic ghost" type="button" aria-label="Next line" title="Next line (→)" disabled><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M4 6.5v11a1 1 0 0 0 1.6.8l6-5.5a1 1 0 0 0 0-1.6l-6-5.5A1 1 0 0 0 4 6.5zM13 6.5v11a1 1 0 0 0 1.6.8l6-5.5a1 1 0 0 0 0-1.6l-6-5.5A1 1 0 0 0 13 6.5z"/></svg></button>
+    <button id="again" class="ic ghost" type="button" aria-label="Replay from the start" title="Replay from the start (R)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1"/><path d="M3.5 4v5h5"/></svg></button>
+  </div>
+  <div class="slot"><p class="keys" id="keys" data-off><kbd>Space</kbd> pause · <kbd>← →</kbd> line · <kbd>R</kbd> replay</p><p id="msg" role="status"></p></div>
+  <div class="go">
+    <button id="restore" type="button" hidden>Tap to restore Claude voice</button>
+    <button id="start">Start</button>
+    <button id="stop" disabled>Stop</button>
+    <button id="install" hidden>Install as desktop app</button>
+  </div>
+  <section class="hist" aria-label="Recent replies">
+    <div class="hist-h">Recent replies</div>
+    <ol id="hist"><li><time>–</time><b></b><span>Nothing read yet.</span></li></ol>
+  </section>
+  <details class="row" id="setbox">
+    <summary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg></summary>
+    <div class="set">
+      <div class="seg" role="group" aria-label="Voice" id="voices"></div>
+      <label class="rate"><span class="lbl">Speed</span> <input id="rate" type="range" min="0.7" max="1.5" step="0.05" value="1"><span id="rv">1.00×</span></label>
+      <label class="rate"><span class="lbl">Volume</span> <input id="vol" type="range" min="10" max="100" step="5" value="100" aria-describedby="volnote"><span id="vv">100%</span></label>
+      <button id="test">Test voice</button>
+      <p class="note" id="volnote">Volume: 100% is as loud as your Mac is set. The Mac voice gets quieter on its own; for Claude's voice the Mac volume is lowered for that reply only and put back when it ends (other sound on the Mac dips with it). Replays from the list and Test voice play at the Mac volume.</p>
+      <p class="note">Back goes to the previous line (or the start of this one if it is under way); replay plays the reply again. A new reply never cuts in: it waits until a replay ends. Pause holds only the reply you paused: a new reply ends it and plays. Stop (or typing "voice stop" in the chat) stops the reply and drops the queue. Keep this panel on screen. If a chat switch hides it mid-reply, the reply goes on from that line when the panel is back within 10 seconds; otherwise the Mac voice reads only the rest. If it is hidden when a reply comes, if Claude's voice has not started within about 3 seconds (paused or not), or if it is cut off by anything but you, the Mac voice reads the reply instead. A voice that doesn't start is reset and tried once more by itself; only if it stays stuck does a big "Tap to restore" button appear, and the Mac voice covers replies until then. The bar under the text and the time left are estimates from the text and your speed; they get closer as the reply goes on. Tap or drag the bar to go to a sentence; with nothing playing, that replays the last reply from there.</p>
+    </div>
+  </details>
+</main>
+<script>
+{
+const SERVER = "host:voice-reader", TOOL = "reader_poll";
+const VOICES = ["buttery", "airy", "glassy", "rounded"];
+const HMAX = 10;
+const PLAY_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 5.14v13.72a1 1 0 0 0 1.5.86l11.24-6.86a1 1 0 0 0 0-1.72L9.5 4.28A1 1 0 0 0 8 5.14z"/></svg>';
+const $ = id => document.getElementById(id);
+const store = { get(k, d) { try { const v = localStorage.getItem("cvr-" + k); return v == null ? d : v; } catch { return d; } },
+                set(k, v) { try { localStorage.setItem("cvr-" + k, v); } catch {} } };
+let voice = VOICES.includes(store.get("voice")) ? store.get("voice") : "airy";
+let rate = Math.min(1.5, Math.max(0.7, parseFloat(store.get("rate", "1")) || 1));
+// 2026-12-14 volume (0-100 %, 100 = the Mac volume as set). The platform voice has no volume option, so the
+// value rides to the waiter as a "!v<n>" tag on reader_poll's speaking_id (the server stores it in
+// .page-heartbeat unchanged): `say` gets [[volm]], Claude's voice gets the Mac volume lowered for that reply.
+const volNum = v => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(100, Math.max(10, n)) : 100; };
+let vol = volNum(store.get("vol", "100")), volDirty = true, volSentAt = 0;
+let t = null, mcp = null, ready = null, running = false, ttsOff = false;
+let cur = null, lastId = "", pendingDone = null, stopReason = "", knownEpoch = null;
+// play: what the page is reading now. live = the hook's reply (cur); otherwise a replay from history.
+// Each reading started by the page gets a new gen; lines carry id "gen:index", so events and
+// rejections from a reading the page replaced itself (back, next, replay) are ignored.
+let play = null, ttsState = "idle", GEN = 0, setupError = null;
+// 2026-12-13: a claimed reply must really START speaking within NOSTART_MS, else the page hands it
+// back as failed and the Mac voice reads it (t.speak was hanging silently: no audio, no error).
+// dg = what happened to the live reply, sent with every report so .reader.log shows it.
+const NOSTART_MS = 3500;
+// 2026-12-13c self-repair: a first no-start resets the voice (stop, rebind) and tries the same reply once
+// more (RETRY_MS); only then the Mac voice reads it. failStreak = replies in a row that never started even
+// after that retry: 2 -> full reset of the listeners; 3+ (or a no_gesture refusal, which only a click
+// cures) -> needTap: the big "Tap to restore" button, the page stops claiming (sends "~h", so the waiter
+// uses the Mac voice at once) and, for a stuck voice, probes one reply every 2, 4, 8 .. 10 min by itself.
+// Note: claude.use("tts") is memoized, so asking again returns the same handle; the reset that can work
+// without a click is stop() + fresh listeners + a new speak().
+const RETRY_MS = 4000, PROBE_MS = 120000;
+let failStreak = 0, needTap = false, tapWhy = "", probeAt = 0, probeGap = PROBE_MS, unsubs = [], restoring = false;
+let dg = null, ioSeen = true, hiddenAt = 0;
+// 2026-12-14b (1) hidden mid-reply: a chat switch hides the panel and the app stops the voice. Wait up to
+// HIDE_WAIT_MS for the panel to come back, then go on from the cut line in Claude's voice (speaking_id "~w<at>"
+// meanwhile, at = character offset of that line). Not back in time, or no sound after coming back: the page
+// reports failed "... at=<n>" and the Mac voice reads only the rest. At most HIDE_MAX waits per reply.
+// (2) before Start (a fresh load, e.g. after a page update) the page polls with speaking_id "~s<load id>", so
+// the waiter holds replies (up to 2 min) until Start instead of handing them to the Mac voice.
+const HIDE_WAIT_MS = 10000, HIDE_MAX = 3;
+const LOAD_ID = Date.now().toString(36).slice(-6);
+let everStarted = false;
+const atOf = p => { const sg = p && p.segs[Math.min(p.idx, p.segs.length - 1)]; return sg ? sg.s : 0; };
+const onScreen = () => !document.hidden && innerWidth > 0 && innerHeight > 0;
+const wasHidden = () => !onScreen() || !ioSeen || Date.now() - hiddenAt < 2500;
+// back on screen after being hidden: clear whatever the voice may still hold from before (cheap; idle = no-op)
+function backOnScreen() { if (t && !play && !cur) tstop(); }
+document.addEventListener("visibilitychange", () => { if (document.hidden) hiddenAt = Date.now(); else backOnScreen(); });
+try { new IntersectionObserver(es => { for (const e of es) { const was = ioSeen; ioSeen = e.isIntersecting; if (!ioSeen) hiddenAt = Date.now(); else if (!was) backOnScreen(); } }).observe(document.body); } catch {}
+// diagnostics for .reader.log: start latency, error, visibility, tts state, retry, seconds since the panel was
+// last hidden (hid), failure streak (fs) and the tts state changes seen for this reply (seq, reasons included)
+function diagStr() {
+  const d = dg || {}, hid = hiddenAt ? Math.round((Date.now() - hiddenAt) / 1000) : -1;
+  return "start=" + (d.s ? (d.s - d.t0) + "ms" : "no") + " err=" + (d.e || "-") + (d.n > 1 ? "x" + d.n : "") +
+    " vis=" + (onScreen() ? 1 : 0) + (ioSeen ? "" : "/io0") + " st=" + ttsState + (d.r ? " try=2" : "") +
+    (hid >= 0 && hid < 900 ? " hid=" + hid + "s" : "") + (failStreak ? " fs=" + failStreak : "") + (d.seq ? " seq=" + d.seq : "");
+}
+function started(p) {
+  if (!(p && p.live && dg && !dg.s && play === p)) return;
+  dg.s = Date.now(); failStreak = 0;
+  if (dg.r || needTap) msg("");
+  if (needTap) setNeedTap(false);                 // a probe (or the retry) worked: back to normal by itself
+}
+const errText = e => String((e && (e.code || e.message)) || e || "error").slice(0, 160);
+window.addEventListener("error", e => { try { msg("Page error: " + errText(e.error || e.message), true); } catch {} });
+window.addEventListener("unhandledrejection", e => { const r = e.reason; if (r && r.code) return; try { msg("Page error: " + errText(r), true); } catch {} });
+let history = loadHist();
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function conn(s, txt) { $("conn").dataset.s = s; $("connt").textContent = txt; }
+function msg(txt, warn) { $("msg").textContent = txt || ""; $("msg").className = warn ? "warn" : ""; pausedNote = false; }
+// 2026-12-13b: paused is shown plainly (amber lamp, dimmed line, amber note), and it holds only this reply
+let pausedNote = false;
+function showPaused() {
+  msg(play && play.live ? "Paused. ▶ or Space goes on; a new reply ends this one and plays."
+                        : "Replay paused. Press ▶ or Space to go on.");
+  $("msg").className = "paused"; pausedNote = true;
+}
+const livePaused = () => !!(play && play.live && (play.held || ttsState === "paused"));
+function lamp(state) {
+  const on = state === true || state === "speaking", paused = state === "paused";
+  if (on) $("pr").setAttribute("data-on", ""); else $("pr").removeAttribute("data-on");
+  if (paused) $("pr").setAttribute("data-paused", ""); else $("pr").removeAttribute("data-paused");
+  $("lampt").textContent = on ? "Speaking" : paused ? "Paused" : "Off air";
+}
+function showText(s, idle) { $("text").textContent = s; $("text").className = idle ? "idle" : ""; $("text").scrollTop = 0; }
+function tstop() { try { Promise.resolve(t && t.stop()).catch(() => {}); } catch {} }
+const canSpeak = () => !!t && !ttsOff;
+// Language of each spoken line, always passed (unnamed, tts guessed it and read numbers and ₽ in Russian).
+// A line is "ru" only when Cyrillic is 30% or more of its letters; a line with no letters follows the
+// reply as a whole, so an English reply reads every line, numbers and signs included, in English.
+function langOf(s, dflt) {
+  const lat = (s.match(/[A-Za-z]/g) || []).length, cyr = (s.match(/[\u0400-\u04FF]/g) || []).length;
+  if (!lat && !cyr) return dflt || "en";
+  return cyr / (lat + cyr) < 0.3 ? "en" : "ru";
+}
+// English lines only, spoken text only (the screen keeps the signs): signs read as English words
+const sayable = s => s.replace(/\s*₽/g, " rubles").replace(/\s*₸/g, " tenge").replace(/№\s*/g, "number ");
+
+function renderVoices() {
+  $("voices").innerHTML = VOICES.map(v => `<button type="button" data-v="${v}" aria-pressed="${v === voice}">${v[0].toUpperCase() + v.slice(1)}</button>`).join("");
+}
+function loadHist() {
+  try { const h = JSON.parse(store.get("hist", "[]")); return Array.isArray(h) ? h.filter(x => x && typeof x.text === "string").slice(0, HMAX) : []; }
+  catch { return []; }
+}
+function renderHist() {
+  if (!history.length) return;
+  const ol = $("hist"); ol.textContent = "";
+  history.forEach((h, k) => {
+    const li = document.createElement("li");
+    const tm = document.createElement("time"); tm.textContent = h.at || "";
+    const b = document.createElement("b"); b.textContent = h.status || "";
+    const sp = document.createElement("span"); sp.textContent = h.text; sp.title = h.text.slice(0, 400);
+    const pb = document.createElement("button"); pb.type = "button"; pb.className = "ic"; pb.innerHTML = PLAY_ICON; pb.dataset.k = k;
+    pb.setAttribute("aria-label", "Play this reply again"); pb.title = "Play again";
+    li.append(tm, b, sp, pb); ol.append(li);
+  });
+  ui();
+}
+function addHist(text, status) {
+  const d = new Date();
+  history.unshift({ at: d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), status, text });
+  history = history.slice(0, HMAX); store.set("hist", JSON.stringify(history)); renderHist();
+}
+
+// Split a reply into lines the reader can step through: one sentence each (the hook has already
+// flattened the reply to one paragraph and dropped list numbers). Each piece keeps its place in
+// the text so the shown reply can highlight it. Very short pieces join the next; long ones are
+// cut at a space (tts takes up to 2,000 characters a line).
+const ABBR = /\b(?:e\.g|i\.e|etc|vs|approx|Mr|Mrs|Ms|Dr|St|Jr|Sr)\.$/i;
+function segment(text) {
+  const cuts = [0], re = /[.!?…]+["'”’)\]]*(?=\s|$)|\n+/g; let m;
+  while ((m = re.exec(text))) {
+    const e = m.index + m[0].length;
+    if (m[0][0] !== "\n" && ABBR.test(text.slice(Math.max(0, e - 8), e))) continue;
+    cuts.push(e);
+  }
+  cuts.push(text.length);
+  const raw = [];
+  for (let i = 0; i < cuts.length - 1; i++) {
+    let s = cuts[i], e = cuts[i + 1];
+    while (s < e && /\s/.test(text[s])) s++;
+    while (e > s && /\s/.test(text[e - 1])) e--;
+    if (e > s) raw.push([s, e]);
+  }
+  const merged = [];
+  for (let i = 0; i < raw.length; i++) {
+    let [s, e] = raw[i];
+    while (e - s < 20 && i + 1 < raw.length) e = raw[++i][1];
+    if (e - s < 20 && merged.length) { merged[merged.length - 1].e = e; continue; }
+    merged.push({ s, e });
+  }
+  const segs = [];
+  for (const r of merged) {
+    let s = r.s;
+    while (r.e - s > 1500) {
+      let cut = text.lastIndexOf(" ", s + 1500);
+      if (cut <= s + 200) cut = s + 1500;
+      segs.push({ s, e: cut }); s = cut;
+      while (s < r.e && /\s/.test(text[s])) s++;
+    }
+    if (r.e > s) segs.push({ s, e: r.e });
+  }
+  return segs.map(x => ({ s: x.s, e: x.e, text: text.slice(x.s, x.e) }));
+}
+
+function renderText(p) {
+  const box = $("text"); box.textContent = ""; box.className = "";
+  let pos = 0; p.els = [];
+  for (const sg of p.segs) {
+    if (sg.s > pos) box.append(p.text.slice(pos, sg.s));
+    const sp = document.createElement("span"); sp.className = "ln"; sp.textContent = p.text.slice(sg.s, sg.e);
+    box.append(sp); p.els.push(sp); pos = sg.e;
+  }
+  if (pos < p.text.length) box.append(p.text.slice(pos));
+  box.scrollTop = 0;
+}
+function mark(p, i) {
+  if (play !== p || !p.els) return;
+  p.els.forEach((el, k) => { el.classList.toggle("on", k === i); el.classList.toggle("past", k < i); });
+  const el = p.els[i], box = $("text");
+  if (el && (el.offsetTop < box.scrollTop || el.offsetTop + el.offsetHeight > box.scrollTop + box.clientHeight))
+    box.scrollTop = Math.max(0, el.offsetTop - box.clientHeight / 3);
+}
+function unmark(p) { if (p && p.els) p.els.forEach(el => el.classList.remove("on", "past")); }
+
+// 2026-12-15 PROGRESS BAR. tts gives no total length and no seek, so the place is estimated from the text:
+// place = characters of the lines before the current one (lines from onLine) + sound heard in this line
+// (onPosition ms, or a wall clock while "speaking" if no position comes) x characters per ms, capped just
+// short of the line's end until the next line starts. Characters per ms at speed 1 (cps1) starts from a
+// default (or what earlier replies measured, kept in localStorage) and is corrected by every finished line of
+// this reply; the current speed setting scales it. Paused, held or waiting for the panel = the bar stands still.
+// A page-made jump (⏪ ⏩, replay, resume from a cut line) moves it at once. Every part is wrapped in try, so a
+// progress bug can never touch playback.
+const CPS_DEF = 0.0145, CPS_K = 5000;
+const cpsOk = v => v >= 0.007 && v <= 0.03;
+let cps1 = (() => { const v = parseFloat(store.get("cps1", "")); return cpsOk(v) ? v : CPS_DEF; })();
+let progTimer = 0, progJumpOff = 0;
+const fmtT = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+const pCps = p => (cps1 * CPS_K + (p ? p.calC : 0)) / (CPS_K + (p ? p.calMs : 0)) * rate;   // chars per ms, this speed
+const segLen = (p, i) => p.segs[i].e - p.segs[i].s;
+function progDraw(f, left, right, state, jump) {
+  const P = $("prog"), fl = $("pfill"), hd = $("phead");
+  f = Math.max(0, Math.min(1, f || 0));
+  if (jump) { P.setAttribute("data-jump", ""); clearTimeout(progJumpOff); progJumpOff = setTimeout(() => $("prog").removeAttribute("data-jump"), 60); }
+  P.dataset.s = state;
+  if (fl.style) fl.style.transform = "scaleX(" + f.toFixed(4) + ")";
+  if (hd.style) hd.style.left = (f * 100).toFixed(2) + "%";
+  $("pel").textContent = left; $("pleft").textContent = right;
+  P.setAttribute("aria-valuenow", String(Math.round(f * 100))); P.setAttribute("aria-valuetext", left + ", " + right);
+}
+function progInit(p) {
+  try {
+    let acc = 0; p.cum = p.segs.map((sg, i) => { const a = acc; acc += sg.e - sg.s; return a; }); p.total = acc || 1;
+    p.calC = 0; p.calMs = 0; p.lineMax = 0; p.posAt = 0; p.wallMs = 0; p.shown = 0; p.jump = true; p.lineEv = false; p.runEnd = 0; p.tickAt = 0;
+    progKick();
+  } catch {}
+}
+// one line heard in full: learn the pace from it (very short or odd lines are skipped)
+function progSample(p, i, ms) {
+  if (!p || !p.segs[i] || !(ms >= 400)) return;
+  const len = segLen(p, i), c = len / ms / rate; if (len < 12 || c < 0.004 || c > 0.06) return;
+  p.calC += len / rate; p.calMs += ms;
+}
+function progLine(p, i) {           // onLine: line i started
+  try {
+    if (i === p.idx + 1 && p.lineMax) progSample(p, p.idx, p.lineMax);
+    p.lineMax = 0; p.wallMs = 0; p.lineEv = true; p.posAt = Date.now(); progKick();
+  } catch {}
+}
+function progPos(p, now) {
+  const i = Math.min(p.idx, p.segs.length - 1), base = p.cum[i];
+  const moving = ttsState === "speaking" && p.reading && !p.held && !p.hidWait;
+  const heard = p.posSeen ? p.lineMs + (moving ? Math.min(400, now - p.posAt) : 0) : p.wallMs;
+  const lim = p.lineEv || !p.runEnd ? segLen(p, i) : p.cum[p.runEnd - 1] + segLen(p, p.runEnd - 1) - base;   // no line events: flow over the batch
+  return base + Math.min(lim * 0.98, Math.max(0, heard) * pCps(p));
+}
+function progKick() { if (!progTimer) progTimer = setTimeout(progTick, 0); }
+function progTick() {
+  progTimer = 0;
+  try {
+    const p = play, now = Date.now();
+    if (!p || !p.cum || seekDrag) return;           // nothing playing: the end state stays as progEnd drew it; a drag draws itself
+    const dt = p.tickAt ? Math.min(500, now - p.tickAt) : 0; p.tickAt = now;
+    if (ttsState === "speaking" && p.reading && !p.held && !p.hidWait) p.wallMs += dt;
+    const pos = progPos(p, now), jump = p.jump; p.jump = false;
+    p.shown = jump ? pos : Math.max(p.shown, pos);
+    const c = pCps(p), left = fmtT((p.total - p.shown) / c);
+    const pre = p.live && dg && !dg.s, paused = p.held || ttsState === "paused", wait = !!(p.hidWait || p.resuming);
+    progDraw(p.shown / p.total, fmtT(p.shown / c),
+      wait ? "Panel hidden · waiting" : paused ? "Paused · " + left + " left" : pre ? "Starting · " + left : left + " left",
+      wait ? "wait" : paused ? "paused" : "play", jump);
+  } catch {}
+  if (play) progTimer = setTimeout(progTick, 150);
+}
+// a reading ended for good: leave the bar where it ended (full when read to the end) with a plain word
+function progEnd(p, outcome, label) {
+  try {
+    if (!p || !p.cum) return;
+    const done = outcome === "done" || outcome === "skip";
+    if (outcome === "done" && p.lineEv && p.lineMax) progSample(p, p.idx, p.lineMax);
+    if (p.calMs >= 3000) { const m = p.calC / p.calMs; if (cpsOk(m)) { cps1 = cps1 * 0.6 + m * 0.4; store.set("cps1", cps1.toFixed(5)); } }
+    const c = pCps(p), at = done ? p.total : p.shown;
+    const why = done ? (outcome === "skip" ? "Skipped to the end" : p.live ? "Done" : "Replay done")
+      : outcome === "newer" ? "Ended for the next reply"
+      : outcome === "failed" ? (/rest/.test(label || "") ? "Mac voice read the rest" : "Mac voice read it")
+      : "Stopped";
+    lastText = p.text; lastSeg = null;
+    progDraw(at / p.total, fmtT(at / c), why, "end", false);
+  } catch {}
+}
+
+// 2026-12-15b SEEK. tts has no seek, but the page can start a reading from any line (as ⏪/⏩ do), so a tap or a
+// drag on the bar snaps to the sentence under that point and reads from its start: during a reply it goes through
+// seek() (the ⏪/⏩ path: same claim, speaking_id and report handling); with nothing playing it replays the reply
+// the bar shows from that sentence (as the replay button does). While dragging, the bar shows the target time and
+// the sentence. Not offered while the panel waits to come back, before a reply has started, or before the tap restore.
+let lastText = "", lastSeg = null, seekDrag = null;
+function seekSource() {
+  if (!canSpeak() || needTap) return null;
+  const p = play;
+  if (p) return p.cum && !p.hidWait && !p.resuming && !(p.live && dg && !dg.s) ? { p, segs: p.segs, cum: p.cum, total: p.total } : null;
+  if (cur || !lastText) return null;
+  if (!lastSeg || lastSeg.text !== lastText) {
+    const segs = segment(lastText); let acc = 0; const cum = segs.map(sg => { const a = acc; acc += sg.e - sg.s; return a; });
+    lastSeg = { text: lastText, segs, cum, total: acc || 1 };
+  }
+  return lastSeg.segs.length ? { p: null, segs: lastSeg.segs, cum: lastSeg.cum, total: lastSeg.total, text: lastText } : null;
+}
+function seekLine(src, f) {
+  const pos = Math.max(0, Math.min(1, f)) * src.total; let i = 0;
+  while (i + 1 < src.segs.length && src.cum[i + 1] <= pos) i++;
+  return i;
+}
+function seekCommit(src, i) {
+  if (src.p) {                                  // a reading under way (live or replay): the ⏪/⏩ path
+    if (play !== src.p || !canSpeak()) return false;
+    if (src.p.held || ttsState === "paused") msg("");
+    seek(i); return true;
+  }
+  if (play || cur || !canSpeak() || src.text !== lastText) return false;   // the bar's last reply, from that line
+  msg(""); startPlay(src.text, false, i); return true;
+}
+// for the sim and the keyboard-free test: go to fraction f of the reply
+function seekAt(f) { const src = seekSource(); return src ? seekCommit(src, seekLine(src, f)) : false; }
+function seekPreview(src, i) {
+  const c = pCps(src.p), at = src.cum[i];
+  progDraw(at / src.total, fmtT(at / c), "▶ " + src.segs[i].text, "seek", true);
+}
+function seekFrac(e) {
+  const r = $("seekz").getBoundingClientRect(); return r.width > 0 ? (e.clientX - r.left) / r.width : 0;
+}
+function seekableMark() {
+  try { const on = !!seekSource(); if (on) $("prog").setAttribute("data-seek", ""); else $("prog").removeAttribute("data-seek"); } catch {}
+}
+function seekEnd(commit) {
+  const d = seekDrag; seekDrag = null; if (!d) return;
+  let ok = false;
+  try { if (commit) ok = seekCommit(d.src, d.i); } catch {}
+  if (!ok) seekUndo(d);
+  seekableMark();
+}
+function seekUndo(d) {                          // nothing was started: put the bar back as it was
+  try {
+    if (play) { play.jump = true; progKick(); }
+    else if (d.restore) progDraw((+d.restore.f || 0) / 100, d.restore.left, d.restore.right, d.restore.s || "end", true);
+  } catch {}
+}
+$("seekz").addEventListener("pointerdown", e => {
+  if (e.button > 0) return;
+  const src = seekSource(); if (!src) return;
+  e.preventDefault();
+  try { $("seekz").setPointerCapture(e.pointerId); } catch {}
+  const P = $("prog");
+  seekDrag = { src, i: seekLine(src, seekFrac(e)), id: e.pointerId,
+    restore: { f: P.getAttribute("aria-valuenow"), left: $("pel").textContent, right: $("pleft").textContent, s: P.dataset.s } };
+  seekPreview(src, seekDrag.i);
+});
+$("seekz").addEventListener("pointermove", e => {
+  const d = seekDrag; if (!d || e.pointerId !== d.id) return;
+  const i = seekLine(d.src, seekFrac(e)); if (i !== d.i) { d.i = i; seekPreview(d.src, i); }
+});
+$("seekz").addEventListener("pointerup", e => { if (seekDrag && e.pointerId === seekDrag.id) seekEnd(true); });
+$("seekz").addEventListener("pointercancel", e => {
+  const d = seekDrag; if (!d || e.pointerId !== d.id) return;
+  seekDrag = null; seekUndo(d); seekableMark();
+});
+
+function ui() {
+  const p = play, has = canSpeak();
+  for (const id of ["transport", "keys"]) { if (has) $(id).removeAttribute("data-off"); else $(id).setAttribute("data-off", ""); }   // keeps its room
+  $("back").disabled = $("fwd").disabled = $("pp").disabled = !p;
+  const paused = !!p && (p.held || ttsState === "paused");
+  $("pp").dataset.state = p && !paused ? "playing" : "paused";
+  $("pp").setAttribute("aria-label", paused ? "Resume" : "Pause");
+  $("again").disabled = !(p || (history.length && !cur));
+  $("stop").disabled = !(cur || p);
+  $("pos").textContent = p ? (p.live ? "" : "Replay · ") + "Line " + (Math.min(p.idx, p.segs.length - 1) + 1) + "/" + p.segs.length : "";
+  for (const b of document.querySelectorAll("#hist button")) { b.hidden = !has; b.disabled = !!cur; }
+  seekableMark();
+}
+
+function finish(status, detail, label) {
+  if (!cur) return;
+  if (cur.waiting) msg("");
+  pendingDone = { done_id: cur.id, status, detail: ((detail ? String(detail) + " " : "") + diagStr()).slice(0, 160) };
+  dg = null;
+  addHist(cur.text, label || (status === "done" ? (stopReason === "key" ? "stopped (key)" : stopReason === "skip" ? "skipped" : stopReason === "newer" ? "paused, next reply" : "read") : status === "stopped" ? "stopped" : "Mac voice"));
+  if (play && play.live) { const p = play; play = null; unmark(p); progEnd(p, status === "done" ? (stopReason || "done") : status, label); if (p.reading) tstop(); }
+  cur = null; stopReason = ""; lamp(false); ui();
+}
+
+// a reading ended for good (not replaced by the page itself)
+function endPlay(p, outcome, detail, label) {
+  if (play !== p) return;
+  progEnd(p, outcome, label);
+  play = null; p.reading = false; unmark(p); lamp(false);
+  if (p.live) {
+    if (cur) finish(outcome === "stopped" ? "stopped" : outcome === "failed" ? "failed" : "done", detail, label);
+  } else afterReplay();
+  ui();
+}
+function afterReplay() {        // a reply that arrived during a replay waited its turn: play it now
+  if (cur && cur.confirmed && cur.waiting && !play) { cur.waiting = false; msg(""); startPlay(cur.text, true); }
+}
+
+function startPlay(text, live, from) {
+  const segs = segment(text);
+  play = { text, live, segs, lang: langOf(text, "en"), idx: 0, gen: 0, reading: false, held: false, lineMs: 0, posSeen: false, lineAt: Date.now(), wasPaused: false, els: null };
+  if (from > 0 && from < segs.length) play.idx = from;      // 2026-12-15b: a replay started from the bar
+  renderText(play); progInit(play); ui();
+  if (!segs.length) return endPlay(play, "done");
+  if (live) {
+    dg = { t0: Date.now(), s: 0, e: "", n: 0 }; const p = play; setTimeout(() => noStart(p), NOSTART_MS);
+    // 2026-12-13b: a pause belongs to the reply it was pressed on. A new reply clears any pause left
+    // over in the voice (a paused reading swallowed every later reply in silence).
+    if (ttsState === "paused") { tstop(); ttsState = "idle"; }
+    if (pausedNote) msg("");
+  }
+  run(play);
+}
+// Fires for ANY reason the claimed reply has not started by now: hung, busy, held, or paused
+// before its first sound (2026-12-13b: a pause or hold used to block this hand-back).
+function noStart(p, attempt) {
+  if (play !== p || !p.live || !cur || !dg || dg.s || stopReason) return;
+  if ((dg.r || 0) !== (attempt || 0)) return;      // a timer from an attempt already handled
+  const wasP = p.held || ttsState === "paused";
+  if (wasP) {
+    msg("Paused before it started, so the Mac voice reads this reply. Next replies play here again.", true);
+    endPlay(p, "failed", "nostart-paused"); tstop(); ttsState = "idle"; return;
+  }
+  if (!dg.r && !needTap) { dg.r = 1; msg("Claude voice is slow to start; trying again…"); retryLive(p); return; }
+  failStreak++;
+  endPlay(p, "failed", dg.r ? "nostart-retry" : "nostart-probe");
+  tstop(); ttsState = "idle";
+  recover();
+}
+// first no-start: drop the stuck reading (its rejection is ignored: new gen), refresh, speak the same reply again
+async function retryLive(p) {
+  p.gen = ++GEN; p.reading = false; tstop(); ttsState = "idle";
+  await sleep(300);
+  await refreshTts();
+  if (play !== p || !cur || stopReason || !dg || dg.s) return;
+  setTimeout(() => noStart(p, 1), RETRY_MS);
+  run(p);
+}
+function recover() {
+  if (failStreak >= 3) return setNeedTap(true, "stuck");
+  if (failStreak === 2) rebindTts();
+  msg("Claude voice didn't start" + (failStreak === 2 ? " twice; it has been reset" : "") +
+      ". The Mac voice reads this reply; the next one tries Claude's voice again.", true);
+}
+function rebindTts() {
+  for (const u of unsubs.splice(0)) { try { if (typeof u === "function") u(); } catch {} }
+  tstop(); ttsState = "idle"; bindTts();
+}
+function setNeedTap(on, why) {
+  needTap = on;
+  if (on) {
+    tapWhy = why || "stuck";
+    probeAt = tapWhy === "gesture" ? Infinity : Date.now() + probeGap;   // only a click cures no_gesture
+    if (tapWhy !== "gesture") probeGap = Math.min(600000, probeGap * 2);
+    msg(tapWhy === "gesture" ? "Claude voice needs one tap after a Stop. Until then the Mac voice reads replies."
+                             : "Claude voice is stuck: tap the button. The Mac voice reads replies meanwhile.", true);
+  } else { tapWhy = ""; probeGap = PROBE_MS; failStreak = 0; }
+  $("restore").hidden = !on;
+  try { ui(); } catch {}
+}
+const canClaim = () => !needTap || Date.now() >= probeAt;
+// The tap: speak() must come straight from the click, so nothing is awaited before it.
+function restoreTap() {
+  if (!needTap || !t || restoring || cur || play) return;
+  restoring = true; rebindTts();
+  let pr; try { pr = t.speak("Claude voice is back.", { voice, rate, language: "en" }); } catch (e) { pr = Promise.reject(e); }
+  msg("Restoring Claude voice…");
+  let tm; const limit = new Promise((_, rej) => { tm = setTimeout(() => rej({ code: "no sound in 8 s" }), 8000); });
+  Promise.race([pr, limit]).then(() => { setNeedTap(false); msg("Claude voice restored."); })
+    .catch(e => { tstop(); msg("Restore didn't work (" + errText(e) + "). Tap again, or reload this panel and press Start. The Mac voice reads replies meanwhile.", true); })
+    .finally(() => { clearTimeout(tm); restoring = false; });
+}
+
+// 2026-12-14b: hidden mid-reply (chat switch): wait for the panel, then go on from the cut line
+function hideWait(p) {
+  p.hideWaits = (p.hideWaits || 0) + 1; p.hidWait = Date.now(); p.resuming = 0; ttsState = "idle"; lamp(false);
+  msg("Panel hidden. Back within 10 s, it goes on from this line; else the Mac voice reads the rest.", true);
+  ui();
+  const g = p.gen, since = p.hidWait;
+  const tick = () => {
+    if (play !== p || p.gen !== g || p.hidWait !== since || !cur || stopReason) return;
+    if (onScreen() && ioSeen) return resumeHidden(p);
+    if (Date.now() - since >= HIDE_WAIT_MS) {
+      p.hidWait = 0; msg("The panel stayed hidden, so the Mac voice reads the rest of this reply.", true);
+      return endPlay(p, "failed", "hidden-stop at=" + atOf(p), "Mac voice (rest)");
+    }
+    setTimeout(tick, 300);
+  };
+  setTimeout(tick, 300);
+}
+async function resumeHidden(p) {
+  const since = p.hidWait;
+  p.resuming = Date.now(); msg("");
+  tstop(); ttsState = "idle"; await sleep(400);              // clear whatever the voice kept from before the hide
+  if (play !== p || p.hidWait !== since || !cur || stopReason) { if (play === p) p.resuming = 0; return; }
+  try {                                                       // still ours? (the waiter may have given it to the Mac voice
+    const r = await mcp.callTool(SERVER, TOOL, { speaking_id: cur.id + "~w" + atOf(p), wait: 0 }, { cache: false });   // while this page was frozen)
+    const it = r && r.payload && r.payload.item;
+    if (play !== p || p.hidWait !== since || !cur || stopReason) { if (play === p) p.resuming = 0; return; }
+    if (!it || String(it.id) !== cur.id) { p.resuming = 0; return endLive("key"); }
+  } catch {}
+  run(p);                                                     // same path as the cut-retry: from the current line
+  const g = p.gen;
+  setTimeout(() => {
+    if (play !== p || p.gen !== g || !p.resuming || stopReason || !cur) return;
+    p.resuming = 0; p.gen = ++GEN; p.reading = false; tstop(); ttsState = "idle";
+    msg("Claude voice didn't go on after the panel came back, so the Mac voice reads the rest of this reply.", true);
+    endPlay(p, "failed", "hidden-resume-nostart at=" + atOf(p), "Mac voice (rest)");
+  }, NOSTART_MS);
+}
+const resumed = p => { if (p && p.resuming) p.resuming = 0; };
+
+async function run(p) {
+  const g = p.gen = ++GEN;
+  p.hidWait = 0; p.held = false; p.reading = true; p.lineMs = 0; p.posSeen = false; p.lineAt = Date.now(); p.wasPaused = false;
+  const from = Math.max(0, Math.min(p.idx, p.segs.length - 1)), end = Math.min(p.segs.length, from + 100);
+  p.idx = from; p.runEnd = end; p.lineMax = 0; p.wallMs = 0; p.jump = true; progKick(); mark(p, from); ui();
+  const ls = p.segs.slice(from, end).map((sg, k) => {
+    const language = langOf(sg.text, p.lang);
+    return { text: language === "en" ? sayable(sg.text) : sg.text, language, voice, rate, id: g + ":" + (from + k) };
+  });
+  try {
+    await t.speak(ls);
+    if (play !== p || p.gen !== g) return;
+    started(p);
+    p.reading = false;
+    if (p.live && stopReason) return endPlay(p, stopReason);
+    if (end < p.segs.length) { p.idx = end; return run(p); }        // over 100 lines: next batch
+    endPlay(p, "done");
+  } catch (e) {
+    if (play !== p || p.gen !== g) return;      // the page replaced this reading itself: not a stop
+    p.reading = false;
+    const code = e && e.code, reason = e && e.reason;
+    if (p.live && dg) { const c = String(code || "error") + (reason ? ":" + reason : ""); dg.n = dg.e === c ? dg.n + 1 : 1; dg.e = c; }
+    if (p.live && stopReason) return endPlay(p, stopReason);
+    if (code === "busy" || code === "rate_limited") {           // dictating, or too fast: try again shortly
+      msg(code === "busy" ? "Waiting while you dictate…" : "Voice is busy, retrying…");
+      await sleep(code === "busy" ? 1000 : 2500);
+      if (play === p && p.gen === g && !(p.live && stopReason)) { msg(""); run(p); }
+      return;
+    }
+    if (code === "stopped" && (reason === "time_limit" || (reason === "interrupted" && p.wasPaused))) {
+      if (p.live && dg && !dg.s) {                                  // never started: hand it back now
+        msg("Paused before it started, so the Mac voice reads this reply.", true);
+        return endPlay(p, "failed", "held-nostart");
+      }
+      p.held = true; ttsState = "idle"; lamp("paused");          // paused too long, or the mic took over while paused:
+      showPaused(); ui();                                           // keep the reply and its place
+      return;
+    }
+    if (code === "no_gesture") {     // after the platform's Stop/Escape the voice waits for a click: say so plainly
+      endPlay(p, "failed", "no_gesture");
+      setNeedTap(true, "gesture"); return;
+    }
+    if (code === "not_granted") {
+      msg("Claude voice is turned off for this page, so replies use the Mac voice.", true);
+      ttsOff = true; endPlay(p, "failed", code); if (cur) finish("failed", code);
+      running = false; $("start").disabled = false; $("start").textContent = "Start again"; ui(); return;
+    }
+    if (code && /stop/.test(code) && p.live && (reason === "hidden" || wasHidden())) {   // the app stopped it because
+      if (dg && dg.s && (p.hideWaits || 0) < HIDE_MAX) return hideWait(p);    // the panel was hidden: not the viewer, keep the queue
+      msg("The panel was hidden, so the Mac voice reads " + (dg && dg.s ? "the rest of " : "") + "this reply.", true);
+      return endPlay(p, "failed", "hidden-stop" + (dg && dg.s ? " at=" + atOf(p) : ""), dg && dg.s ? "Mac voice (rest)" : undefined);
+    }
+    // 2026-12-13b: only the platform's Stop / Escape (viewer_stopped) is the viewer's. The page's own Stop and the
+    // stop keys set stopReason and were handled above. Any other stop (replaced, stopped, interrupted, unknown)
+    // never ends a reply in silence: try once more from this line, then the Mac voice reads it.
+    if (code && /stop/.test(code) && p.live && reason !== "viewer_stopped") {
+      if (!p.retried && onScreen()) { p.retried = true; msg(""); return run(p); }
+      msg("Claude voice was cut off (" + (reason || code) + "), so the Mac voice reads this reply.", true);
+      return endPlay(p, "failed", "cut-" + (reason || "stop"));
+    }
+    if (code && /stop/.test(code)) return endPlay(p, "stopped");   // the viewer's own Stop / Escape: as before
+    msg("Claude voice failed (" + (code || "error") + ")" + (p.live ? "; this reply goes to the Mac voice." : "."), true);
+    endPlay(p, "failed", code || "error");
+  }
+}
+
+// Stop the hook's reply: reason "stopped" (Stop / Escape, drops the queue), "key" (a stop from the chat
+// or the epoch changed) or "skip" (⏩ past the last line: counts as read, the queue goes on).
+function endLive(reason) {
+  if (!cur) return;
+  stopReason = stopReason || reason;
+  if (play && play.live) {
+    if (play.reading) { tstop(); return; }          // run()'s catch reports it
+    return endPlay(play, stopReason, null, play.held && stopReason !== "newer" ? "paused too long" :
+                   (play.hidWait || play.resuming) && stopReason === "key" ? "panel hidden" : undefined);
+  }
+  finish(stopReason === "stopped" ? "stopped" : "done");   // claimed but not reading yet (waiting behind a replay)
+}
+function stopReplay() {
+  const p = play; if (!p || p.live) return;
+  progEnd(p, "stopped");
+  play = null; unmark(p); lamp(false); ui();
+  if (cur && cur.confirmed && cur.waiting) afterReplay();   // its speak() replaces the replay
+  else if (p.reading) tstop();
+}
+function stopAll() { if (cur) endLive("stopped"); if (play && !play.live) stopReplay(); }
+
+function seek(i) {
+  const p = play; if (!p || !canSpeak()) return;
+  if (i >= p.segs.length) { if (p.live) endLive("skip"); else stopReplay(); return; }
+  p.idx = Math.max(0, i);
+  run(p);            // a new reading from that line replaces the one under way
+}
+function rewind() {
+  const p = play; if (!p) return;
+  const heard = p.posSeen ? p.lineMs : p.reading ? Date.now() - p.lineAt : 0;
+  seek(heard > 2000 ? p.idx : p.idx - 1);
+}
+function forward() { if (play) seek(play.idx + 1); }
+function pauseToggle() {
+  const p = play; if (!p || !canSpeak()) return;
+  if (p.held) { msg(""); return run(p); }
+  if (!p.reading) return;
+  if (ttsState === "paused") Promise.resolve(t.resume()).catch(() => {});
+  else Promise.resolve(t.pause()).catch(() => {});
+}
+function replayCurrent() {
+  if (play) return seek(0);
+  if (!cur) replayHist(0);
+}
+function replayHist(k) {
+  if (!canSpeak()) return;
+  if (cur) { msg("A new reply is being read; replay it after it ends."); return; }
+  const h = history[k]; if (!h) return;
+  msg(""); startPlay(h.text, false);        // replaces any replay under way
+}
+
+function beginLive() {
+  if (play && !play.live && (play.held || ttsState === "paused")) { cur.waiting = true; return stopReplay(); }   // a paused replay gives way
+  if (play && !play.live) { cur.waiting = true; msg("A new reply will play when this replay ends."); ui(); return; }
+  startPlay(cur.text, true);
+}
+
+// Optional remote control (none ships with the plugin): a local helper can send commands through the bridge: reader_poll returns {cmd:{n,cmd}} once; the page acts on it and sends known_cmd so it is not repeated.
+let knownCmd = "0";
+function ringCmd(res) {
+  const c = res && res.cmd;
+  if (!c || typeof c !== "object" || String(c.n) === knownCmd) return false;
+  knownCmd = String(c.n);
+  if (!canSpeak()) return true;
+  const k = String(c.cmd);
+  if (k === "toggle") { if (play) pauseToggle(); else if (!cur) replayCurrent(); }
+  else if (k === "back") { if (play) rewind(); }
+  else if (k === "next") { if (play) forward(); }
+  else if (k === "replay") replayCurrent();
+  else if (k === "stop") { if (cur || play) stopAll(); }
+  return true;
+}
+function handle(res) {
+  const rc = ringCmd(res);
+  return handleRes(res) || rc;
+}
+function handleRes(res) {
+  if (!res || typeof res !== "object") return false;
+  const item = res.item && typeof res.item === "object" ? res.item : null;
+  const ep = String(res.epoch);
+  if (cur && !cur.confirmed) {                 // our claim came back: speak only if still ours
+    if (item && String(item.id) === cur.id && ep === cur.epoch) { cur.confirmed = true; volDirty = true; beginLive(); }   // volDirty: the next poll tells the waiter the volume
+    else { cur = null; if (!play) showText("Listening for the next reply…", true); ui(); }
+    knownEpoch = ep; return true;
+  }
+  if (cur) {
+    // item gone or replaced: a stop key, or (while paused) the waiter ending it because a newer reply waits
+    if (!item || String(item.id) !== cur.id || ep !== cur.epoch) { endLive(livePaused() && ep === cur.epoch ? "newer" : "key"); return true; }
+    return false;
+  }
+  const changed = knownEpoch !== ep; knownEpoch = ep;
+  if (item && String(item.id) !== lastId && !pendingDone) {
+    if (!onScreen()) { if (!needTap) msg("This panel is hidden, so replies use the Mac voice."); return changed; }   // never claim unseen
+    if (!canClaim()) return changed;           // waiting for the tap (or the next probe): the Mac voice reads it
+    cur = { id: String(item.id), text: String(item.text || ""), epoch: ep, confirmed: false, waiting: false };
+    lastId = cur.id; if (!play) { showText(cur.text); msg(""); } ui();
+    return true;                               // next call claims it (speaking_id), then we speak
+  }
+  return changed;
+}
+
+async function loop() {
+  let fails = 0;
+  while (running) {
+    const args = { known_id: lastId, known_cmd: knownCmd };
+    if (knownEpoch !== null) args.known_epoch = knownEpoch;
+    // 2026-12-13b: after the claim, the id carries the state for the waiter: ~n = claimed but no sound
+    // yet, ~p = paused or held. (The server stores it in .page-heartbeat; no server change needed.)
+    // 2026-12-13c: ~r = the retry after a first no-start; "~h" alone (no reply) = this page can't take
+    // replies now (hidden, or waiting for the restore tap): the waiter goes to the Mac voice at once.
+    const away = !cur && (!onScreen() || !canClaim());
+    // 2026-12-14: "!v<volume>" goes on the polls that return at once anyway (~n ~r ~p ~h), and once on any
+    // poll after the slider moves; never on the claim, and not on the plain speaking long-poll.
+    // A poll that carries only the tag returns at once, so it is followed by a short pause (not the usual 2 s,
+    // which would delay a report) and is sent at most every 2.5 s (a slider drag stays under the call limit).
+    const vt = "!v" + vol, sentVol = vol, volOk = volDirty && Date.now() - volSentAt > 2500;
+    let tagOnly = false;
+    if (cur) {
+      const st = cur.confirmed && play && play.live ? (play.hidWait || play.resuming ? "~w" + atOf(play) : dg && !dg.s ? (dg.r ? "~r" : "~n") : livePaused() ? "~p" : "") : "";
+      tagOnly = !st && volOk && cur.confirmed;
+      args.speaking_id = cur.id + st + (st || tagOnly ? vt : "");
+    }
+    else if (away) args.speaking_id = "~h" + vt;
+    else if (volOk) { args.speaking_id = vt; tagOnly = true; }
+    if (tagOnly) volSentAt = Date.now();
+    // claim and done reports return at once; otherwise wait up to 3 s for news (long-poll)
+    // until a claimed reply is heard to start, poll every second so a no-start hand-back goes out at once
+    const preStart = !!(cur && cur.confirmed && dg && !dg.s) || !!(cur && play && play.live && (play.hidWait || play.resuming));   // 2026-12-14b: quick polls while waiting for the panel
+    args.wait = (cur && !cur.confirmed) || pendingDone ? 0 : preStart ? 1 : 3;
+    const sent = pendingDone; if (sent) Object.assign(args, sent);
+    const t0 = Date.now();
+    try {
+      const r = await mcp.callTool(SERVER, TOOL, args, { cache: false });
+      if (pendingDone === sent) pendingDone = null;
+      if (args.speaking_id && args.speaking_id.endsWith("!v" + sentVol) && vol === sentVol) volDirty = false;
+      fails = 0; conn("live", cur ? "Reading" : needTap ? "Mac voice" : "Listening");
+      const busy = handle(r.payload);
+      // keep under 30 calls a minute ("~h" polls return at once, so they wait a little longer)
+      if (!busy && !pendingDone && Date.now() - t0 < (preStart ? 700 : 1500)) await sleep(tagOnly ? 250 : preStart ? 900 : away ? 2600 : 2000);
+    } catch (e) {
+      const code = e && e.code;
+      fails++;
+      if (["server_not_connected", "not_in_manifest", "not_granted", "capability_disabled", "held_export", "cancelled", "blocked_by_policy", "approval_required"].includes(code)) {
+        running = false; conn("bad", "Not connected");
+        const why = {
+          server_not_connected: "This window can't reach the local voice-reader helper. In a chat, say \"set up my voice reader\" (it registers the helper), then quit and reopen the Claude app.",
+          cancelled: "The app's permission for the voice-reader helper was declined.",
+          approval_required: "The voice-reader helper needs your approval; press Start to ask again.",
+          held_export: (e.message || "Local helpers cannot run on this page here."),
+        }[code] || "Local helper unavailable here (" + code + ").";
+        msg(why + " Replies keep using the Mac voice." + (e && e.message ? " [" + code + ": " + String(e.message).slice(0, 160) + "]" : ""), true);
+        offerInstall();
+        if (cur) endLive("stopped");
+        $("start").disabled = false; $("start").textContent = "Start again";
+        break;
+      }
+      conn("bad", code === "rate_limited" ? "Slowing down" : "Retrying");
+      await sleep(Math.min(60000, e && e.retryAfterMs ? e.retryAfterMs : Math.min(5000, 800 * fails)) + Math.random() * 400);
+    }
+  }
+}
+
+async function start() {
+  disarmAnyStart(); everStarted = true;
+  $("start").disabled = true; msg("Connecting…"); conn("off", "Connecting");
+  const slow = setTimeout(() => msg("Still waiting for the Claude app to offer voice and the local helper…"), 5000);
+  try { await ready; } catch (e) { setupError = setupError || e; }
+  clearTimeout(slow);
+  if (setupError && !t) { conn("bad", "Setup failed"); msg("Setup failed: " + errText(setupError), true); $("start").disabled = false; return; }
+  if (!t) { conn("bad", "No voice"); msg("Claude's voice isn't available here (it may be off for this account, or this view), so replies keep using the Mac voice. Open the page in a chat's side panel in the Claude desktop app.", true); $("start").disabled = false; return; }
+  if (!mcp) { conn("bad", "No helper link"); msg("This view can't reach local helpers. Open the page in a chat's side panel in the Claude desktop app; replies keep using the Mac voice.", true); $("start").disabled = false; return; }
+  $("start").textContent = "Running"; msg(""); running = true; ttsOff = false; ui();
+  if (!play) showText("Listening for the next reply…", true);
+  loop();
+}
+
+renderVoices(); renderHist();
+$("rate").value = rate; $("rv").textContent = rate.toFixed(2) + "×";
+$("vol").value = vol; $("vv").textContent = vol + "%";
+function setVol(v) { vol = volNum(v); $("vv").textContent = vol + "%"; store.set("vol", String(vol)); volDirty = true; }
+$("vol").addEventListener("input", e => setVol(e.target.value));
+$("voices").addEventListener("click", e => {
+  const b = e.target.closest("button[data-v]"); if (!b) return;
+  voice = b.dataset.v; store.set("voice", voice); renderVoices();
+});
+$("rate").addEventListener("input", e => {
+  rate = parseFloat(e.target.value) || 1; $("rv").textContent = rate.toFixed(2) + "×"; store.set("rate", String(rate));
+  if (t && play) { try { Promise.resolve(t.setRate && t.setRate(rate)).catch(() => {}); } catch {} }
+});
+$("start").addEventListener("click", start);
+// Before Start has run, the first click or key anywhere runs Start (synchronously, so the gesture
+// counts). If that key is Space, R or an arrow, its normal action is skipped. Escape never starts.
+const ANY_OPTS = { capture: true };
+function anyStartGo() { disarmAnyStart(); if (!running && !$("start").disabled) start(); }
+function anyStartPtr() { anyStartGo(); }
+function anyStartKey(e) {
+  const k = e.key;
+  if (k === "Escape") return;
+  if (k === " " || k === "Spacebar" || k === "r" || k === "R" || k === "ArrowLeft" || k === "ArrowRight" || k === "ArrowUp" || k === "ArrowDown") {
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (k === " " || k === "Spacebar") window.addEventListener("keyup", function eat(u) {
+      if (u.key !== " " && u.key !== "Spacebar") return;
+      window.removeEventListener("keyup", eat, ANY_OPTS); u.preventDefault(); u.stopImmediatePropagation();
+    }, ANY_OPTS);
+  }
+  anyStartGo();
+}
+function disarmAnyStart() {
+  window.removeEventListener("pointerdown", anyStartPtr, ANY_OPTS);
+  window.removeEventListener("keydown", anyStartKey, ANY_OPTS);
+}
+window.addEventListener("pointerdown", anyStartPtr, ANY_OPTS);
+window.addEventListener("keydown", anyStartKey, ANY_OPTS);
+$("stop").addEventListener("click", stopAll);
+// while the restore button shows, a tap or key anywhere in the panel restores (synchronously, so it counts)
+$("restore").addEventListener("click", restoreTap);
+window.addEventListener("pointerdown", () => { if (needTap && running) restoreTap(); }, true);
+window.addEventListener("keydown", e => { if (needTap && running && e.key !== "Escape") restoreTap(); }, true);
+$("back").addEventListener("click", rewind);
+$("fwd").addEventListener("click", forward);
+$("pp").addEventListener("click", pauseToggle);
+$("again").addEventListener("click", replayCurrent);
+$("hist").addEventListener("click", e => { const b = e.target.closest("button[data-k]"); if (b) replayHist(+b.dataset.k); });
+$("test").addEventListener("click", async () => {
+  await ready;
+  if (!t) { msg("Claude voice isn't offered in this view.", true); return; }
+  if (cur || play) { msg("A reply is being read; test after it ends."); return; }
+  try { await t.speak("This is the " + voice + " voice, at " + rate.toFixed(2) + " speed.", { voice, rate, language: "en" }); }
+  catch (e) { msg("Test failed: " + ((e && e.code) || "error"), true); }
+});
+let ateSpace = false;
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { if (cur || play) stopAll(); return; }   // not claimed: the platform's own Stop also runs
+  if (e.metaKey || e.ctrlKey || e.altKey || !canSpeak()) return;
+  const tg = e.target, tag = tg && tg.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (tg && tg.isContentEditable)) return;
+  const k = e.key;
+  if (k === " " || k === "Spacebar") {
+    if (!play) return;                         // nothing playing: Space presses the focused button as usual
+    e.preventDefault(); ateSpace = true; if (!e.repeat) pauseToggle();
+  } else if (k === "ArrowLeft" || k === "ArrowRight") {
+    if (!play) return;
+    e.preventDefault(); if (!e.repeat) (k === "ArrowLeft" ? rewind : forward)();
+  } else if (k === "r" || k === "R") {
+    e.preventDefault(); if (!e.repeat) replayCurrent();
+  }
+});
+document.addEventListener("keyup", e => { if ((e.key === " " || e.key === "Spacebar") && ateSpace) { ateSpace = false; e.preventDefault(); } });
+
+let desk = null;
+async function offerInstall() {
+  try {
+    if (!desk || desk.fs || !desk.install) return;
+    const st = await desk.install.state();
+    if (st === "available" || (st === "installed" && desk.install.open)) {
+      $("install").hidden = false;
+      $("install").textContent = st === "installed" ? "Open the desktop app" : "Install as desktop app";
+    }
+  } catch {}
+}
+$("install").addEventListener("click", async () => {
+  try {
+    const st = await desk.install.state();
+    if (st === "installed" && desk.install.open) await desk.install.open();
+    else await desk.install.request();
+    msg("In the app window, press Start.");
+  } catch (e) { msg("Install didn't start (" + ((e && e.code) || "error") + ").", true); }
+});
+function lineOf(id) {
+  const p = play; if (!p || typeof id !== "string") return null;
+  const [g, i] = id.split(":").map(Number);
+  return g === p.gen && Number.isInteger(i) ? [p, i] : null;
+}
+const C = window.claude;
+ready = C && C.use
+  ? Promise.all([C.use("tts").catch(() => null), C.use("mcp").catch(() => null)]).then(([a, b]) => {
+      t = a; mcp = b;
+      try { C.use("desktop").then(d => { desk = d; offerInstall(); }).catch(() => {}); } catch {}
+      bindTts();
+      if (mcp && !everStarted) prePoll();
+      if (!t) $("test").disabled = true;
+      try { ui(); } catch (e) { setupError = setupError || e; }
+    }).catch(e => { setupError = e; })
+  : Promise.resolve();
+// 2026-12-14b: loaded but Start not pressed yet: tell the waiter ("~s<load id>"), so replies wait for Start
+// (up to 2 min) instead of going to the Mac voice. Silent; stops for good on Start or after errors.
+async function prePoll() {
+  let fails = 0;
+  while (!everStarted && !running) {
+    try { await mcp.callTool(SERVER, TOOL, { speaking_id: "~s" + LOAD_ID, wait: 3 }, { cache: false }); fails = 0; }
+    catch (e) { const c = e && e.code; if (++fails >= 3 || ["server_not_connected", "not_in_manifest", "not_granted", "capability_disabled", "held_export", "cancelled", "blocked_by_policy", "approval_required"].includes(c)) return; }
+    await sleep(2500);
+  }
+}
+// after a reply that never started, ask the app for the voice again (a fresh handle if it gives one)
+async function refreshTts() {
+  try { const a = await C.use("tts"); if (a && a !== t) { t = a; bindTts(); } } catch {}
+}
+function bindTts() {
+      if (t) try {
+        unsubs.push(t.onState(({ state, reason }) => {
+          if (dg && play && play.live && !dg.s) dg.seq = ((dg.seq ? dg.seq + ">" : "") + state + (reason ? ":" + reason : "")).slice(-60);
+          ttsState = state;
+          if (state === "speaking" && play && play.reading) { started(play); resumed(play); }
+          if (play && !play.held) { if (state === "paused") play.wasPaused = true; else if (state !== "idle") play.wasPaused = false; }
+          if (!(play && play.held)) lamp(state);
+          if (state === "paused" && play && play.reading) {
+            if (!play.live && cur && cur.waiting) stopReplay();     // a new reply waits: a paused replay gives way
+            else showPaused();
+          } else if (pausedNote && state !== "paused" && !(play && play.held)) msg("");
+          ui();
+        }));
+        if (t.onLine) unsubs.push(t.onLine(({ id }) => {
+          const hit = lineOf(id); if (!hit) return;
+          const [p, i] = hit; started(p); resumed(p); progLine(p, i); p.idx = i; p.lineAt = Date.now(); p.lineMs = 0; p.posSeen = false; mark(p, i); ui();
+        }));
+        if (t.onPosition) unsubs.push(t.onPosition(({ ms, id }) => {
+          const hit = lineOf(id); if (!hit || hit[1] !== hit[0].idx) return;
+          hit[0].lineMs = ms; hit[0].posSeen = true; hit[0].posAt = Date.now(); if (ms > (hit[0].lineMax || 0)) hit[0].lineMax = ms;
+        }));
+        try { Promise.resolve(t.setRate && t.setRate(rate)).catch(() => {}); } catch {}
+      } catch (e) { setupError = e; msg("Voice set-up problem (" + errText(e) + "); Start still works.", true); }
+}
+ui();
+}
+</script>
+</body>
+</html>
