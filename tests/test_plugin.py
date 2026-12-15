@@ -41,7 +41,7 @@ class Sandbox:
         b = self.tmp / "bin"
         b.mkdir(parents=True)
         (b / "say").write_text(FAKE_SAY)
-        (b / "mic").write_text("#!/bin/sh\nexit 1\n")
+        (b / "mic").write_text('#!/bin/sh\n[ -e "$VOICE_READER_DIR/mic-busy" ] && exit 0\nexit 1\n')
         for f in b.iterdir():
             f.chmod(0o755)
         self.env = {k: v for k, v in os.environ.items()
@@ -332,6 +332,46 @@ def setup_keeps_mode_and_foreign_entry(s):
     u = s.cli("uninstall")
     check("isn't this plugin's" in u.stdout, u.stdout)
     check("voice-reader" in json.loads(s.desk.read_text())["mcpServers"], "foreign entry removed")
+
+
+def _kill_current_say(s):
+    """Like a dictation key: end the `say` that is speaking (only this sandbox's fake say)."""
+    for l in subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True).stdout.splitlines():
+        pid, _, cmd = l.strip().partition(" ")
+        if str(s.tmp / "bin" / "say") in cmd and " -f " in cmd:
+            os.kill(int(pid), 15)
+
+
+@test
+def dictation_keeps_queue(s):
+    """3 quick replies, a dictation (say killed + mic busy) during the first two: all three play."""
+    s.prompt("voice on")
+    s.stop_hook(s.transcript("One LONG reply.", name="d.jsonl"))
+    check(s.wait_for(lambda: s.said().count("ARGV:") >= 1), "reply 1 never started")
+    s.stop_hook(s.transcript("One LONG reply.", "Two LONG reply.", "Three reply.", name="d.jsonl"))
+    for n in (1, 2):
+        time.sleep(0.5)
+        (s.d / "mic-busy").touch()        # the user starts dictating...
+        _kill_current_say(s)             # ...and the voice is cut
+        time.sleep(1.5)
+        (s.d / "mic-busy").unlink()      # dictation over
+        check(s.wait_for(lambda: s.said().count("ARGV:") >= n + 1, 15), f"reply {n + 1} never played: " + s.said())
+    check(s.wait_for(lambda: "SAY: Three reply." in s.said(), 15), "reply 3 did not finish: " + s.said())
+    log = (s.d / ".reader.log").read_text()
+    check("dictation: queued replies kept" in log and "queue dropped" not in log, log[-600:])
+
+
+@test
+def outside_kill_without_mic_still_stops(s):
+    """A kill with the mic idle is a stop, as before: the queue is dropped."""
+    s.prompt("voice on")
+    s.stop_hook(s.transcript("One LONG reply.", name="e.jsonl"))
+    check(s.wait_for(lambda: s.said().count("ARGV:") >= 1), "reply 1 never started")
+    s.stop_hook(s.transcript("One LONG reply.", "Two reply.", name="e.jsonl"))
+    time.sleep(0.5)
+    _kill_current_say(s)
+    time.sleep(4)
+    check("SAY: Two reply." not in s.said(), "queued reply played after a stop: " + s.said())
 
 
 def main():

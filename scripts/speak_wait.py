@@ -17,7 +17,10 @@ page is live (its local MCP server speak-reader wrote .page-heartbeat in the las
 5 s) and page mode is on (config.json "page", default on), the reply is handed to the
 page via .page-current.json instead of `say`. A silent placeholder `say` (reads
 stdin, never gets any text) runs meanwhile, so `pkill -x say` (a stop key)
-still stops it: the epoch changes and the page calls t.stop(). If the page does
+still stops it: the epoch changes and the page calls t.stop().
+Dictation is not a stop: if `say` is killed from outside and a microphone goes busy right after
+(the user started dictating), only the reply being heard ends; queued replies wait for the mic
+and then play. "voice stop" and the page's Stop still drop the queue. If the page does
 not pick the reply up within 8 s, or reports failed, `say` reads it as before.
 Usage: speak_wait.py <ticket> <epoch> <text>   (env SPEAK_CHAT = flag name of the chat)
 """
@@ -49,6 +52,13 @@ AWAY = 1.2     # 2026-12-13c: page says "~h" (hidden or waiting for the restore 
 #   the user changed the volume meanwhile (it's theirs then). A waiter that died without restoring: the next waiter,
 #   and voice_reader.py tidy, put it back. Paused = full volume until resumed.
 VOLUME = D / ".volume"
+# Dictation != stop. Some setups end `say` when the user starts dictating (e.g. a key that kills `say`
+# and starts dictation). A kill followed by a busy mic within DICT_WAIT s counts as dictation: only the
+# reply being heard ends, one not heard yet waits for the mic, and every queued reply plays afterwards.
+# A kill with the mic staying idle is a stop: the queue is dropped (as before).
+DICT_GRACE = D / ".dictation-grace"  # unix time until which replies wait as if the mic were busy
+GRACE = 4       # s: dictation takes the mic a moment after the kill; no reply may start in that gap
+DICT_WAIT = 1.5
 MIN_VOL = 10  # never quieter than this: a stray volume tag can't silence every reply
 # 2026-12-14b (1) hidden mid-reply: the page sends "~w<at>" while it waits (up to 10 s) for the panel to come back
 # after a chat switch cut the voice; at = character offset (JS, UTF-16) of the cut line. If the page then gives up
@@ -110,11 +120,33 @@ def bump_epoch():
 
 
 def mic_busy():
+    try:  # right after a dictation kill the mic may not show busy yet
+        if time.time() < float(DICT_GRACE.read_text().strip() or 0):
+            return True
+    except (OSError, ValueError):
+        pass
     try:
         return subprocess.run([MIC], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=3).returncode == 0
     except Exception:
         return False  # tool missing or stuck: don't block speech
+
+
+def stop_kind(ticket):
+    """After `say` was killed from outside: 'dictation' (a mic goes busy at once) or 'stop' (drop all)."""
+    kind, t_end = "stop", time.time() + DICT_WAIT
+    while time.time() < t_end:
+        if mic_busy():
+            kind = "dictation"
+            break
+        time.sleep(0.25)
+    if kind == "dictation":
+        try:
+            DICT_GRACE.write_text(str(time.time() + GRACE))
+        except OSError:
+            pass
+    log(f"{ticket} {'dictation: queued replies kept' if kind == 'dictation' else 'stopped from outside: queue dropped'}")
+    return kind
 
 
 def alive(pid):
@@ -441,8 +473,10 @@ def hold_for_page(ticket, my_epoch, start):
             time.sleep(0.3)
             rc = child.poll()
             if rc is not None:
-                if rc < 0:  # a stop key: drop this and every queued reply
+                if rc < 0:  # stopped from outside: drop this and every queued reply; dictation: wait, play later
                     log(f"{ticket} stop key while held")
+                    if epoch() == my_epoch and stop_kind(ticket) == "dictation":
+                        return "again"
                     bump_epoch()
                     return "stop"
                 child = placeholder()
@@ -494,6 +528,7 @@ def via_page(ticket, my_epoch, text):
     log(f"{ticket} handed to page ({len(text)} chars)")
     child = placeholder()
     t0, started, result = time.time(), False, "done"
+    last_st = None  # page state at the last check ("n"/"r" = claimed, no sound yet)
     nosound_since, nosound_st, away_only = None, None, True
     wait_since, last_at = None, 0  # 2026-12-14b: page waiting for the hidden panel ("~w<at>")
     vol, applied = saved_volume(), 100
@@ -517,9 +552,18 @@ def via_page(ticket, my_epoch, text):
                 break
             rc = child.poll()
             if rc is not None:
-                if rc < 0:  # a stop key killed the placeholder: stop page + drop queue
+                if rc < 0:  # killed the placeholder: stop page (+ drop queue unless dictation)
                     log(f"{ticket} stop key")
-                    bump_epoch()
+                    clear_current()  # the page stops at once (item gone), before we work out why
+                    try:
+                        unduck()
+                    except Exception:
+                        pass
+                    if epoch() != my_epoch or stop_kind(ticket) != "dictation":
+                        bump_epoch()
+                    elif not started or last_st in ("n", "r"):  # not heard yet: play it after the dictation
+                        log(f"{ticket} not heard yet: Mac voice reads it once the mic is idle")
+                        result = "fallback"  # (the page never takes the same id twice, so not via the page)
                     break
                 child = placeholder()  # exited on its own (unexpected): keep stop keys working
             if epoch() != my_epoch:  # voice_reader.py stop
@@ -551,6 +595,7 @@ def via_page(ticket, my_epoch, text):
                             break
             if started:
                 st = page_state(read_json(HEARTBEAT), ticket)
+                last_st = st
                 if st in ("n", "r"):  # claimed, no sound yet (r = page's own retry): the page hands it back; this is the backstop
                     if st != nosound_st:
                         nosound_since, nosound_st = time.time(), st
@@ -659,7 +704,7 @@ def main():
             fcntl.flock(lk, fcntl.LOCK_EX)
             if epoch() != my_epoch:
                 return
-            fallback = False
+            fallback = again = False
             for _ in range(5):  # 2026-12-14b: hold while the page is being updated / waits for Start
                 h = "go"
                 try:
@@ -668,6 +713,9 @@ def main():
                     log(f"{ticket} hold error {e!r}")
                 if h == "stop":
                     return
+                if h == "again":  # dictation while held (nothing heard yet): wait for the mic, keep our turn
+                    again = True
+                    break
                 if h == "say":
                     fallback = True
                     break
@@ -687,6 +735,8 @@ def main():
                         return
                 fallback = True
                 break
+            if again:
+                continue
             if fallback:
                 # 2026-12-13: the page gave it back (voice never started / failed / hidden): Mac say
                 # reads it, but still never over dictation or a call.
@@ -732,7 +782,7 @@ def main():
                 tf.unlink()
             except OSError:
                 pass
-            if rc < 0:  # killed (a stop key): drop everything queued
+            if rc < 0 and epoch() == my_epoch and stop_kind(ticket) != "dictation":  # stopped: drop the queue
                 bump_epoch()
         return
 
