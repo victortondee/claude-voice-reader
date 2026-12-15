@@ -374,6 +374,27 @@ def outside_kill_without_mic_still_stops(s):
     check("SAY: Two reply." not in s.said(), "queued reply played after a stop: " + s.said())
 
 
+@test
+def mac_voice_switch(s):
+    """"mac voice" skips a live reader page for every chat; "claude voice" hands replies to it again."""
+    s.prompt("voice on")
+    r = s.prompt("Mac voice.")
+    out = json.loads(r.stdout)
+    check("MAC VOICE" in out["hookSpecificOutput"]["additionalContext"] and out.get("systemMessage"), r.stdout)
+    check(json.loads((s.d / "config.json").read_text())["page"] is False, "config not switched")
+    check("Mac voice only" in s.cli("status").stdout, "status doesn't show the mode")
+    (s.d / ".page-heartbeat").write_text(json.dumps({"t": time.time(), "speaking_id": ""}))   # a live page
+    s.stop_hook(s.transcript("Mac only."))
+    check(s.wait_for(lambda: "SAY: Mac only." in s.said(), 8), s.said())
+    check("handed to page" not in (s.d / ".reader.log").read_text(), "went to the page in Mac voice mode")
+    r = s.prompt("claude voice")
+    check("CLAUDE VOICE" in r.stdout and json.loads((s.d / "config.json").read_text())["page"] is True, r.stdout)
+    (s.d / ".page-heartbeat").write_text(json.dumps({"t": time.time(), "speaking_id": ""}))
+    s.stop_hook(s.transcript("Mac only.", "Page please."))
+    check(s.wait_for(lambda: "handed to page" in (s.d / ".reader.log").read_text(), 8), "not offered to the page")
+    check(s.prompt("mac voices").stdout == "" and s.prompt("use the mac voice").stdout == "", "caught other prompts")
+
+
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     failed = 0

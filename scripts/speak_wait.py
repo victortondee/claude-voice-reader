@@ -91,7 +91,10 @@ try:
 except (TypeError, ValueError):
     RATE = "195"
 VOICE = str(CFG.get("voice") or "").strip()  # empty = the Mac's system voice (System Settings > Spoken Content)
-PAGE_ON = CFG.get("page", True) is not False  # false = never hand replies to the reader page
+def page_on():
+    """Claude voice allowed? "mac voice" sets config "page": false (all chats), "claude voice" sets it back.
+    Read on every check, so a switch also applies to replies already queued."""
+    return _config().get("page", True) is not False
 
 
 def log(msg):
@@ -406,7 +409,7 @@ def withdraw_unless_started(ticket):
 
 def chat_listed():
     """Every chat with voice on may use the reader page (unless config.json says "page": false)."""
-    return bool(os.environ.get("SPEAK_CHAT", "")) and PAGE_ON
+    return bool(os.environ.get("SPEAK_CHAT", "")) and page_on()
 
 
 def hold_reason():

@@ -1,6 +1,6 @@
 ---
-description: Turn reading replies aloud on or off for this chat, stop it, or check its status
-argument-hint: on | off | stop | status | doctor | test
+description: Turn reading replies aloud on or off for this chat, stop it, switch Mac/Claude voice, or check status
+argument-hint: on | off | stop | mac | claude | status | doctor | test
 ---
 Run this command with the Bash tool, then tell the user the result in one short sentence:
 

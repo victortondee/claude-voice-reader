@@ -16,12 +16,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vr_common import D, chat_flag, config  # noqa: E402
 
 PHRASE = re.compile(r"^\s*(?:voice|voice reader|read aloud)\s+(on|off|stop|status)\s*[.!]?\s*$", re.I)
+MODE = re.compile(r"^\s*(mac|claude)\s+voice\s*[.!]?\s*$", re.I)   # "mac voice" / "claude voice": all chats
 CLI = str(Path(__file__).with_name("voice_reader.py"))
 
 
-def say_back(text):
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                             "additionalContext": "[voice-reader plugin] " + text}}))
+def say_back(text, note=""):
+    out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                  "additionalContext": "[voice-reader plugin] " + text}}
+    if note:
+        out["systemMessage"] = note
+    print(json.dumps(out))
 
 
 def main():
@@ -29,7 +33,24 @@ def main():
         data = json.load(sys.stdin)
     except Exception:
         return
-    m = PHRASE.match(str(data.get("prompt") or ""))
+    prompt = str(data.get("prompt") or "")
+    mm = MODE.match(prompt)
+    if mm:
+        if sys.platform != "darwin":
+            return say_back("Voice Reader only works on macOS. Tell the user that in one short sentence.")
+        mac = mm.group(1).lower() == "mac"
+        r = subprocess.run([sys.executable, CLI, "mac" if mac else "claude"], capture_output=True, text=True,
+                           timeout=8)
+        if r.returncode != 0:
+            return say_back("Switching the voice failed: " + (r.stderr or r.stdout).strip()[:200]
+                            + " Tell the user in one short sentence.")
+        if mac:
+            return say_back("Voice mode is now MAC VOICE for all chats: replies are read by the Mac voice, not "
+                            "the reader page. Confirm in one short sentence.", "Voice Reader: Mac voice (all chats)")
+        return say_back("Voice mode is now CLAUDE VOICE for all chats: replies go to the reader page while it is "
+                        "open and started, else the Mac voice. Confirm in one short sentence.",
+                        "Voice Reader: Claude voice (all chats)")
+    m = PHRASE.match(prompt)
     if not m:
         return
     action = m.group(1).lower()

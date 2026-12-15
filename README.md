@@ -52,10 +52,12 @@ Start a new chat after installing so the plugin's hooks load.
 | `voice off` | Stop reading this chat |
 | `voice stop` | Silence the reply being read and drop the queue; voice stays on |
 | `voice status` | What is on, whether the page is live, what is queued |
+| `mac voice` | Use only the Mac voice in every chat (handy if Claude's voice hiccups) |
+| `claude voice` | Back to Claude's voice while the reader page is open and started |
 | `set up my voice reader` | Publish your own reader page for Claude's voice (once; again to update it) |
 
 The phrases work only as the whole message, so ordinary messages are never caught. The same
-controls exist as a command: `/voice-reader:voice on|off|stop|status|doctor|test`.
+controls exist as a command: `/voice-reader:voice on|off|stop|mac|claude|status|doctor|test`.
 
 ### Claude's voice, step by step
 
@@ -88,7 +90,7 @@ line at `~/.claude/voice-reader/bin/voice_reader.py`, so in a terminal:
 | `voice` | system voice | Mac voice name (list them with `say -v '?'`; `default` resets it) |
 | `rate` | `195` | Mac voice speed, words per minute (90 to 360) |
 | `max_chars` | `3000` | Longest reply read, in characters (200 to 10000) |
-| `page` | `true` | Hand replies to the reader page when it is live |
+| `page` | `true` | Hand replies to the reader page when it is live (`mac voice` sets it to `false`) |
 | `all_chats` | `false` | Read every chat without `voice on` |
 
 The page has its own voice, speed and volume settings.

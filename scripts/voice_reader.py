@@ -3,6 +3,7 @@
 
   voice_reader.py on|off [--all]     read replies aloud in this chat (or every chat with --all)
   voice_reader.py stop               silence the current reply and drop the queue
+  voice_reader.py mac|claude         Mac voice only, or Claude's voice when the page is live (all chats)
   voice_reader.py status             is this chat on, is the page live, what is queued
   voice_reader.py test               say one short sentence in the Mac voice
   voice_reader.py setup [--no-desktop-config]
@@ -199,8 +200,19 @@ def status_lines():
             + f" | chats on: {len(chats)} | queued replies: {q}",
             f"Reader page: {page}" + (f" (heartbeat {age:.0f}s ago)" if age is not None and age < 600 else "")
             + (" | page published" if cfg["page_slug"] else " | page not set up (say \"set up my voice reader\")"),
-            f"Mac voice: {cfg['voice'] or 'system voice'} at {cfg['rate']} wpm"
+            f"Voice mode: {'Claude voice when the page is live' if cfg['page'] is not False else 'Mac voice only'}"
+            + f" | Mac voice: {cfg['voice'] or 'system voice'} at {cfg['rate']} wpm"
             + f" | mic wait: {'on' if MIC.exists() else 'off (optional, see setup)'}"]
+
+
+def cmd_mac(args):
+    save_config(page=False)
+    out("Mac voice for all chats: replies skip the reader page. Say \"claude voice\" to switch back.")
+
+
+def cmd_claude(args):
+    save_config(page=True)
+    out("Claude voice for all chats while the reader page is open and started (else the Mac voice).")
 
 
 def cmd_status(args):
@@ -625,7 +637,7 @@ def cmd_uninstall(args):
     out("Voice Reader uninstall:", *lines)
 
 
-COMMANDS = {"on": cmd_on, "off": cmd_off, "stop": cmd_stop, "status": cmd_status, "test": cmd_test,
+COMMANDS = {"on": cmd_on, "off": cmd_off, "stop": cmd_stop, "mac": cmd_mac, "claude": cmd_claude, "status": cmd_status, "test": cmd_test,
             "setup": cmd_setup, "page-path": cmd_page_path, "set-page": cmd_set_page, "hold": cmd_hold,
             "config": cmd_config, "doctor": cmd_doctor, "tidy": cmd_tidy, "uninstall": cmd_uninstall}
 
