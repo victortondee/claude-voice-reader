@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Voice Reader UserPromptSubmit hook: "voice on", "voice off", "voice stop", "voice status".
+"""Voice Reader UserPromptSubmit hook: "voice on", "voice off", "voice stop", "voice status",
+"mac voice" / "claude voice", and "replay" (say this chat's last reply again; that one blocks the
+prompt, so Claude writes nothing and nothing is read twice).
 
 Acts only when the WHOLE prompt is one of those phrases (case and a final . or ! ignored),
 so ordinary messages that mention a voice are never touched. It switches the chat's flag
@@ -17,6 +19,9 @@ from vr_common import D, chat_flag, config  # noqa: E402
 
 PHRASE = re.compile(r"^\s*(?:voice|voice reader|read aloud)\s+(on|off|stop|status)\s*[.!]?\s*$", re.I)
 MODE = re.compile(r"^\s*(mac|claude)\s+voice\s*[.!]?\s*$", re.I)   # "mac voice" / "claude voice": all chats
+# "replay": say this chat's last reply again. Narrow on purpose ("again" / "try again" stay normal messages).
+REPLAY = re.compile(r"^\s*(?:please\s+)?(?:replay|repeat|replay that|repeat that|replay it|replay the last reply|"
+                    r"say it again|say that again|read it again|read that again)(?:\s+please)?\s*[.!?]?\s*$", re.I)
 CLI = str(Path(__file__).with_name("voice_reader.py"))
 
 
@@ -28,12 +33,32 @@ def say_back(text, note=""):
     print(json.dumps(out))
 
 
+def replay(data):
+    """Queue the last reply again and BLOCK the prompt: Claude writes nothing, so nothing is read twice."""
+    def block(text):
+        print(json.dumps({"decision": "block", "reason": text}))
+    if sys.platform != "darwin":
+        return block("Voice Reader only works on macOS.")
+    import speak_hook
+    status, ahead = speak_hook.replay(data)
+    if status == "off":
+        return block("Replay: reading aloud is off in this chat, so nothing was played (type \"voice on\").")
+    if status == "empty":
+        return block("Replay: there is no earlier reply in this chat to play.")
+    c = config()
+    voice = "Claude voice" if c.get("page") and c.get("page_slug") else "Mac voice"
+    when = "" if not ahead else f", after the {ahead} repl{'y' if ahead == 1 else 'ies'} ahead of it"
+    block(f"Replaying the last reply ({voice}{when}).")
+
+
 def main():
     try:
         data = json.load(sys.stdin)
     except Exception:
         return
     prompt = str(data.get("prompt") or "")
+    if REPLAY.match(prompt):
+        return replay(data)
     mm = MODE.match(prompt)
     if mm:
         if sys.platform != "darwin":

@@ -54,6 +54,7 @@ Start a new chat after installing so the plugin's hooks load.
 | `voice status` | What is on, whether the page is live, what is queued |
 | `mac voice` | Use only the Mac voice in every chat (handy if Claude's voice hiccups) |
 | `claude voice` | Back to Claude's voice while the reader page is open and started |
+| `replay` | Read this chat's last reply again, in the current voice (also `repeat`, `say it again`). Claude writes nothing; the chat shows one "Replaying…" line |
 | `set up my voice reader` | Publish your own reader page for Claude's voice (once; again to update it) |
 
 The phrases work only as the whole message, so ordinary messages are never caught. The same
@@ -117,7 +118,9 @@ Type `voice status` in the chat, or `/voice-reader:voice doctor` for a full chec
 - A **local helper** (`scripts/speak_reader_mcp.py`, an MCP server with one tool, `reader_poll`) is
   how the page picks replies up. Setup copies it to `~/.claude/voice-reader/bin/` and adds a
   `voice-reader` entry to the Claude desktop app's `claude_desktop_config.json`.
-- A **prompt hook** (`scripts/voice_toggle.py`) handles `voice on/off/stop/status`.
+- A **prompt hook** (`scripts/voice_toggle.py`) handles `voice on/off/stop/status`, `mac voice` /
+  `claude voice`, and `replay` (it queues the last reply again and blocks that prompt, so Claude
+  writes nothing and nothing is read twice).
 
 State, flags and logs are in `~/.claude/voice-reader/` (`.reader.log` has a line per reply).
 

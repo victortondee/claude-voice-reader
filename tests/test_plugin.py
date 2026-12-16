@@ -395,6 +395,69 @@ def mac_voice_switch(s):
     check(s.prompt("mac voices").stdout == "" and s.prompt("use the mac voice").stdout == "", "caught other prompts")
 
 
+def _replay(s, text, transcript, sid="sess-1", host="local_test1"):
+    env = {"CLAUDE_CODE_HOST_SESSION_ID": host} if host else {}
+    r = s.run("voice_toggle.py", stdin=json.dumps({"session_id": sid, "prompt": text,
+                                                   "transcript_path": str(transcript)}), env=env)
+    return json.loads(r.stdout) if r.stdout.strip() else None
+
+
+@test
+def replay_last_reply(s):
+    """"replay" blocks the prompt (Claude writes nothing) and the last reply is read again (Mac voice)."""
+    s.prompt("voice on")
+    t = s.transcript("First answer.", "Second **answer**.")
+    out = _replay(s, "Replay.", t)
+    check(out and out.get("decision") == "block" and "Mac voice" in out["reason"], out)
+    check(s.wait_for(lambda: "SAY: Second answer ." in s.said(), 8), s.said())
+    check("First answer." not in s.said(), "replayed the wrong reply")
+    for text in ("repeat", "Say it again!", "replay that", "please replay"):
+        check((_replay(s, text, t) or {}).get("decision") == "block", text)
+    for text in ("again", "try again", "do it again", "replay the video", "repeat after me"):
+        check(_replay(s, text, t) is None, "caught " + text)
+
+
+@test
+def replay_when_off_or_empty(s):
+    t = s.transcript("Some answer.")
+    out = _replay(s, "replay", t)
+    check(out and out["decision"] == "block" and "off in this chat" in out["reason"], out)
+    time.sleep(1.5)
+    check(s.said() == "", "spoke although the chat is off")
+    s.prompt("voice on")
+    empty = s.tmp / "empty.jsonl"
+    empty.write_text("")
+    out = _replay(s, "replay", empty)
+    check(out and "no earlier reply" in out["reason"], out)
+
+
+@test
+def replay_waits_behind_queue(s):
+    """A replay asked while replies still play or wait goes to the back of the queue."""
+    s.prompt("voice on")
+    s.stop_hook(s.transcript("LONG one."))
+    check(s.wait_for(lambda: "ARGV:" in s.said(), 8), "first reply never started")
+    t = s.transcript("LONG one.", "Two.")
+    s.stop_hook(t)
+    out = _replay(s, "replay", t)
+    check(out and "after the 2 replies ahead" in out["reason"], out)
+    check(s.wait_for(lambda: s.said().count("SAY: Two.") == 2, 20), s.said())
+    order = [l[5:] for l in s.said().splitlines() if l.startswith("SAY: ")]
+    check(order == ["LONG one.", "Two.", "Two."], order)
+
+
+@test
+def replay_goes_to_page(s):
+    """In Claude voice mode a live page gets the replay (same path as any reply)."""
+    s.prompt("voice on")
+    (s.d / "config.json").write_text(json.dumps({"page": True, "page_slug": "x"}))
+    (s.d / ".page-heartbeat").write_text(json.dumps({"t": time.time(), "speaking_id": ""}))
+    out = _replay(s, "replay", s.transcript("Page reply."))
+    check(out and "Claude voice" in out["reason"], out)
+    check(s.wait_for(lambda: "handed to page" in (s.d / ".reader.log").read_text()
+                     if (s.d / ".reader.log").exists() else False, 8), "replay not offered to the page")
+
+
 def main():
     only = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     failed = 0

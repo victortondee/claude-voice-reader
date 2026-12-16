@@ -8,6 +8,7 @@ spoken one (none are skipped). "voice stop" (or `pkill -x say`) silences the
 current one and drops the queue. While a microphone is in use (dictation, a
 call) the reply waits, via speak_wait.py. With the reader page open and
 started, replies play in Claude's voice; otherwise in the Mac voice (`say`).
+replay() (used by voice_toggle.py for "replay") queues the chat's last reply again.
 Never fails the chat: always exits 0.
 """
 import fcntl, json, os, re, subprocess, sys, time
@@ -124,6 +125,66 @@ def clean(t, limit=3000):
     return re.sub(r"\s+", " ", t).strip()[:limit]
 
 
+def enqueue(text, epoch, env):
+    """Queue one text for speak_wait.py (call under HOOK_LOCK). Returns the ticket."""
+    ticket = str(time.time_ns())
+    tf = FLAGS / ".texts" / ticket   # the text goes in a private file, not on the command line
+    fd = os.open(tf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    p = subprocess.Popen([sys.executable, str(Path(__file__).with_name("speak_wait.py")), ticket, epoch, "@", str(tf)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+    (FLAGS / ".queue" / f"{ticket}.{p.pid}").touch()
+    time.sleep(0.002)  # distinct, increasing tickets
+    return ticket
+
+
+def live_queue():
+    """How many replies are playing or waiting (live queue entries)."""
+    n = 0
+    for f in (FLAGS / ".queue").glob("*.*"):
+        try:
+            os.kill(int(f.name.split(".", 1)[1]), 0)
+            n += 1
+        except (ValueError, ProcessLookupError):
+            pass
+        except PermissionError:
+            n += 1
+    return n
+
+
+def replay(data):
+    """"replay": queue this chat's last reply again, exactly like a new reply (queue, page, Mac voice
+    fallback, stop keys all apply). Returns ("off" | "empty" | "ok", replies ahead of it)."""
+    sid = data.get("session_id", "")
+    host = os.environ.get("CLAUDE_CODE_HOST_SESSION_ID", "")
+    if not SAFE_ID.match(sid):
+        sid = ""
+    if not SAFE_ID.match(host):
+        host = ""
+    c = cfg()
+    on_host = bool(host) and (FLAGS / ("host-" + host)).exists()
+    if not (on_host or (sid and (c.get("all_chats") is True or (FLAGS / sid).exists()))):
+        return "off", 0
+    ts = turns(data.get("transcript_path", ""))
+    text = clean(ts[-1][1], max_chars(c)) if ts else ""
+    if not text:
+        return "empty", 0
+    FLAGS.joinpath(".queue").mkdir(parents=True, exist_ok=True)
+    FLAGS.joinpath(".texts").mkdir(mode=0o700, exist_ok=True)
+    env = dict(os.environ, SPEAK_CHAT=("host-" + host) if on_host else sid)
+    with open(HOOK_LOCK, "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        ahead = live_queue()
+        try:
+            epoch = (FLAGS / ".stop-epoch").read_text().strip()
+        except OSError:
+            epoch = ""
+        enqueue(text, epoch, env)
+    return "ok", ahead
+
+
 def main():
     try:
         data = json.load(sys.stdin)
@@ -144,7 +205,6 @@ def main():
     FLAGS.joinpath(".queue").mkdir(exist_ok=True)
     FLAGS.joinpath(".texts").mkdir(mode=0o700, exist_ok=True)
     tidy()
-    waiter = str(Path(__file__).with_name("speak_wait.py"))
     limit = max_chars(c)
     # SPEAK_CHAT: which flag switched this chat on (shown in the reader log)
     chat = ("host-" + host) if host and (FLAGS / ("host-" + host)).exists() else sid
@@ -165,16 +225,7 @@ def main():
             text = clean(raw, limit)
             if not text:
                 continue
-            ticket = str(time.time_ns())
-            tf = FLAGS / ".texts" / ticket   # the text goes in a private file, not on the command line
-            fd = os.open(tf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(text)
-            p = subprocess.Popen([sys.executable, waiter, ticket, epoch, "@", str(tf)],
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, start_new_session=True, env=env)
-            (FLAGS / ".queue" / f"{ticket}.{p.pid}").touch()
-            time.sleep(0.002)  # distinct, increasing tickets
+            enqueue(text, epoch, env)
         try:
             tmp = STATE.with_name(STATE.name + f".tmp{os.getpid()}")
             tmp.write_text(json.dumps(st))
