@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Voice Reader UserPromptSubmit hook: "voice on", "voice off", "voice stop", "voice status",
-"mac voice" / "claude voice", and "replay" (say this chat's last reply again; that one blocks the
-prompt, so Claude writes nothing and nothing is read twice).
+"mac voice" / "claude voice", and "replay" (say this chat's last reply again; Claude answers just
+"Replaying.", which the Stop hook does not read aloud).
 
 Acts only when the WHOLE prompt is one of those phrases (case and a final . or ! ignored),
 so ordinary messages that mention a voice are never touched. It switches the chat's flag
@@ -34,21 +34,26 @@ def say_back(text, note=""):
 
 
 def replay(data):
-    """Queue the last reply again and BLOCK the prompt: Claude writes nothing, so nothing is read twice."""
-    def block(text):
-        print(json.dumps({"decision": "block", "reason": text}))
+    """Queue the last reply again. Not blocked (the app shows a block as an error): Claude is told to answer
+    with one fixed line, and the Stop hook skips that "Replaying." answer, so nothing is read twice."""
+    def answer(note, reply):
+        print(json.dumps({"systemMessage": note, "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": f"[voice-reader plugin] {note} Reply with exactly \"{reply}\" and nothing else. "
+                                 "Do not repeat the earlier reply in text and do nothing else."}}))
     if sys.platform != "darwin":
-        return block("Voice Reader only works on macOS.")
+        return answer("Voice Reader only works on macOS.", "Voice Reader only works on macOS.")
     import speak_hook
     status, ahead = speak_hook.replay(data)
     if status == "off":
-        return block("Replay: reading aloud is off in this chat, so nothing was played (type \"voice on\").")
+        return answer("Replay: reading aloud is off in this chat, so nothing was played (type \"voice on\").",
+                      "Reading aloud is off in this chat.")
     if status == "empty":
-        return block("Replay: there is no earlier reply in this chat to play.")
+        return answer("Replay: there is no earlier reply in this chat to play.", "Nothing to replay yet.")
     c = config()
     voice = "Claude voice" if c.get("page") and c.get("page_slug") else "Mac voice"
     when = "" if not ahead else f", after the {ahead} repl{'y' if ahead == 1 else 'ies'} ahead of it"
-    block(f"Replaying the last reply ({voice}{when}).")
+    answer(f"Replaying the last reply ({voice}{when}).", speak_hook.REPLAY_ANSWER)
 
 
 def main():

@@ -19,6 +19,8 @@ STATE = FLAGS / ".state.json"
 HOOK_LOCK = FLAGS / ".hook.lock"  # one hook run at a time (no double queueing)
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,100}$")  # session ids become file names: nothing else gets through
 MAX_CATCHUP = 6  # never queue more than this many missed replies at once
+REPLAY_ANSWER = "Replaying."  # Claude's whole answer to a "replay" prompt: never read aloud (see skip_replaying)
+OWN_ANSWERS = {"replaying", "readingaloudisoffinthischat", "nothingtoreplayyet"}   # replay() skips these turns
 TIDY_EVERY = 120  # seconds between safe clean-ups (stale queue entries, stuck waiters)
 
 
@@ -112,6 +114,24 @@ def tidy():
         pass
 
 
+def _letters(t):
+    return re.sub(r"[^a-z]", "", t.lower())
+
+
+def skip_replaying(sid, text):
+    """Claude's "Replaying." answer to a replay prompt is not read aloud: only when replay() left the
+    marker .replay-skip/<sid> (under 10 min old); the marker is used up."""
+    if _letters(text) != "replaying":
+        return False
+    m = FLAGS / ".replay-skip" / sid
+    try:
+        fresh = time.time() - m.stat().st_mtime < 600
+        m.unlink()
+    except OSError:
+        return False
+    return fresh
+
+
 def clean(t, limit=3000):
     t = re.sub(r"```.*?```", " ", t, flags=re.S)
     t = re.sub(r"\[\[.*?\]\]", " ", t, flags=re.S)  # `say` commands such as [[volm 0]]: never from reply text
@@ -167,7 +187,8 @@ def replay(data):
     on_host = bool(host) and (FLAGS / ("host-" + host)).exists()
     if not (on_host or (sid and (c.get("all_chats") is True or (FLAGS / sid).exists()))):
         return "off", 0
-    ts = turns(data.get("transcript_path", ""))
+    # skip the plugin's own fixed answers, so "replay" twice in a row plays the real reply again
+    ts = [t for t in turns(data.get("transcript_path", "")) if _letters(t[1]) not in OWN_ANSWERS]
     text = clean(ts[-1][1], max_chars(c)) if ts else ""
     if not text:
         return "empty", 0
@@ -182,6 +203,9 @@ def replay(data):
         except OSError:
             epoch = ""
         enqueue(text, epoch, env)
+        if sid:   # the Stop hook skips Claude's "Replaying." answer to this prompt
+            FLAGS.joinpath(".replay-skip").mkdir(mode=0o700, exist_ok=True)
+            (FLAGS / ".replay-skip" / sid).write_text(str(time.time()))
     return "ok", ahead
 
 
@@ -223,7 +247,7 @@ def main():
         for uuid, raw in pending(data.get("transcript_path", ""), st.get(sid)):
             st[sid] = uuid
             text = clean(raw, limit)
-            if not text:
+            if not text or skip_replaying(sid, text):
                 continue
             enqueue(text, epoch, env)
         try:

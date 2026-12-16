@@ -402,17 +402,43 @@ def _replay(s, text, transcript, sid="sess-1", host="local_test1"):
     return json.loads(r.stdout) if r.stdout.strip() else None
 
 
+def _ok(out):
+    """Not blocked (the app shows a block as an error): Claude is told to answer with one fixed line."""
+    return bool(out) and "decision" not in out and "Reply with exactly" in \
+        out["hookSpecificOutput"]["additionalContext"]
+
+
+@test
+def replay_answer_not_read_aloud(s):
+    """Claude's "Replaying." answer is skipped by the Stop hook; a second replay plays the real reply."""
+    s.prompt("voice on")
+    t = s.transcript("Real answer.")
+    s.stop_hook(t)
+    check(s.wait_for(lambda: "SAY: Real answer." in s.said(), 8), s.said())
+    _replay(s, "replay", t)
+    t = s.transcript("Real answer.", "Replaying.")
+    s.stop_hook(t)
+    check(s.wait_for(lambda: s.said().count("SAY: Real answer.") == 2, 8), s.said())
+    _replay(s, "replay", t)   # replay twice in a row
+    check(s.wait_for(lambda: s.said().count("SAY: Real answer.") == 3, 8), s.said())
+    s.stop_hook(s.transcript("Real answer.", "Replaying.", "Replaying."))   # Claude's answer to the 2nd replay
+    time.sleep(1.5)
+    check("Replaying" not in s.said(), "read the Replaying. answer aloud")
+    s.stop_hook(s.transcript("Real answer.", "Replaying.", "Replaying.", "Replaying."))   # no marker: read as usual
+    check(s.wait_for(lambda: "SAY: Replaying." in s.said(), 8), "unmarked Replaying. was skipped")
+
+
 @test
 def replay_last_reply(s):
     """"replay" blocks the prompt (Claude writes nothing) and the last reply is read again (Mac voice)."""
     s.prompt("voice on")
     t = s.transcript("First answer.", "Second **answer**.")
     out = _replay(s, "Replay.", t)
-    check(out and out.get("decision") == "block" and "Mac voice" in out["reason"], out)
+    check(_ok(out) and "Mac voice" in out["systemMessage"], out)
     check(s.wait_for(lambda: "SAY: Second answer ." in s.said(), 8), s.said())
     check("First answer." not in s.said(), "replayed the wrong reply")
     for text in ("repeat", "Say it again!", "replay that", "please replay"):
-        check((_replay(s, text, t) or {}).get("decision") == "block", text)
+        check(_ok(_replay(s, text, t)), text)
     for text in ("again", "try again", "do it again", "replay the video", "repeat after me"):
         check(_replay(s, text, t) is None, "caught " + text)
 
@@ -421,14 +447,14 @@ def replay_last_reply(s):
 def replay_when_off_or_empty(s):
     t = s.transcript("Some answer.")
     out = _replay(s, "replay", t)
-    check(out and out["decision"] == "block" and "off in this chat" in out["reason"], out)
+    check(_ok(out) and "off in this chat" in out["systemMessage"], out)
     time.sleep(1.5)
     check(s.said() == "", "spoke although the chat is off")
     s.prompt("voice on")
     empty = s.tmp / "empty.jsonl"
     empty.write_text("")
     out = _replay(s, "replay", empty)
-    check(out and "no earlier reply" in out["reason"], out)
+    check(_ok(out) and "no earlier reply" in out["systemMessage"], out)
 
 
 @test
@@ -440,7 +466,7 @@ def replay_waits_behind_queue(s):
     t = s.transcript("LONG one.", "Two.")
     s.stop_hook(t)
     out = _replay(s, "replay", t)
-    check(out and "after the 2 replies ahead" in out["reason"], out)
+    check(_ok(out) and "after the 2 replies ahead" in out["systemMessage"], out)
     check(s.wait_for(lambda: s.said().count("SAY: Two.") == 2, 20), s.said())
     order = [l[5:] for l in s.said().splitlines() if l.startswith("SAY: ")]
     check(order == ["LONG one.", "Two.", "Two."], order)
@@ -453,7 +479,7 @@ def replay_goes_to_page(s):
     (s.d / "config.json").write_text(json.dumps({"page": True, "page_slug": "x"}))
     (s.d / ".page-heartbeat").write_text(json.dumps({"t": time.time(), "speaking_id": ""}))
     out = _replay(s, "replay", s.transcript("Page reply."))
-    check(out and "Claude voice" in out["reason"], out)
+    check(_ok(out) and "Claude voice" in out["systemMessage"], out)
     check(s.wait_for(lambda: "handed to page" in (s.d / ".reader.log").read_text()
                      if (s.d / ".reader.log").exists() else False, 8), "replay not offered to the page")
 
